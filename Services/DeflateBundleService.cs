@@ -1,0 +1,676 @@
+using System.Text;
+using AssetsTools.NET;
+using AssetsTools.NET.Extra;
+using AssetsTools.NET.Texture;
+using DeflateBmsViewer.Models;
+using Fmod5Sharp;
+
+namespace DeflateBmsViewer.Services;
+
+public static class DeflateBundleService
+{
+    public const string DefaultGamePath = @"H:\steam\steamapps\common\DEFLATE";
+
+    private static readonly object SessionLock = new();
+    private static string? _loadedBundlePath;
+    private static AssetsManager? _am;
+    private static BundleFileInstance? _bunInst;
+    private static AssetsFileInstance? _afileInst;
+
+    private static readonly string[] KnownLanes =
+    [
+        "hihat_1", "hihat_2", "hihat_3", "hihat_4",
+        "kick_left", "kick_right",
+        "snare_left", "snare_right",
+        "drop"
+    ];
+
+    private static (AssetsManager Am, BundleFileInstance Bun, AssetsFileInstance AFile) EnsureSession(string bundlePath)
+    {
+        lock (SessionLock)
+        {
+            if (_loadedBundlePath != null &&
+                string.Equals(_loadedBundlePath, bundlePath, StringComparison.OrdinalIgnoreCase) &&
+                _am != null && _bunInst != null && _afileInst != null)
+            {
+                return (_am, _bunInst, _afileInst);
+            }
+
+            _am?.UnloadAll(true);
+            var am = new AssetsManager();
+            // 1.08GB 번들을 메모리에 통째로 풀지 않고 LZ4 청크 스트리밍으로 연다
+            var bun = am.LoadBundleFile(bundlePath, unpackIfPacked: false);
+            var afile = am.LoadAssetsFileFromBundle(bun, 0, loadDeps: false);
+
+            _am = am;
+            _bunInst = bun;
+            _afileInst = afile;
+            _loadedBundlePath = bundlePath;
+            return (am, bun, afile);
+        }
+    }
+
+    public static string? FindMainBundle(string gameRoot)
+    {
+        if (string.IsNullOrWhiteSpace(gameRoot) || !Directory.Exists(gameRoot))
+            return null;
+
+        string aaDir = Path.Combine(gameRoot, "DEFLATE_Data", "StreamingAssets", "aa", "StandaloneWindows64");
+        if (!Directory.Exists(aaDir))
+            return null;
+
+        return Directory.GetFiles(aaDir, "defaultlocalgroup_assets_all_*.bundle")
+            .OrderByDescending(f => new FileInfo(f).Length)
+            .FirstOrDefault()
+            ?? Directory.GetFiles(aaDir, "*.bundle")
+                .OrderByDescending(f => new FileInfo(f).Length)
+                .FirstOrDefault();
+    }
+
+    public static IReadOnlyList<SongEntry> ScanSongs(string gameRoot)
+    {
+        string? bundlePath = FindMainBundle(gameRoot);
+        if (bundlePath == null) return [];
+
+        lock (SessionLock)
+        {
+            var (am, _, afile) = EnsureSession(bundlePath);
+
+            // AssetBundle.m_Container에서 모든 Assets/_track/<ID>/... 에셋의 PathId를 O(N) 한 번에 수집
+            var containerItems = ReadAssetBundleContainer(am, afile);
+
+            var byTrack = new Dictionary<string, List<(string RelPath, long PathId)>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (containerPath, pathId) in containerItems)
+            {
+                const string prefix = "assets/_track/";
+                if (!containerPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                string rest = containerPath[prefix.Length..];
+                int slash = rest.IndexOf('/');
+                if (slash <= 0) continue;
+
+                string trackId = rest[..slash];
+                string rel = rest[(slash + 1)..];
+                if (trackId.StartsWith("_", StringComparison.Ordinal)) continue;
+
+                if (!byTrack.TryGetValue(trackId, out var list))
+                {
+                    list = [];
+                    byTrack[trackId] = list;
+                }
+                list.Add((rel, pathId));
+            }
+
+            var songs = new List<SongEntry>();
+            foreach (var (trackId, items) in byTrack)
+            {
+                // 오디오 (.ogg/.wav/.mp3 중 clip이 아닌 본곡 우선)
+                var audioCandidates = items
+                    .Where(x => !x.RelPath.Contains('/') &&
+                                (x.RelPath.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase) ||
+                                 x.RelPath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) ||
+                                 x.RelPath.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+
+                var mainAudio = audioCandidates
+                    .FirstOrDefault(x => !Path.GetFileNameWithoutExtension(x.RelPath)
+                        .EndsWith("clip", StringComparison.OrdinalIgnoreCase));
+                if (string.IsNullOrEmpty(mainAudio.RelPath) && audioCandidates.Count > 0)
+                    mainAudio = audioCandidates[0];
+
+                // 커버 (.jpg/.png)
+                var coverCandidates = items
+                    .Where(x => !x.RelPath.Contains('/') &&
+                                (x.RelPath.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
+                                 x.RelPath.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase) ||
+                                 x.RelPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase)))
+                    .OrderBy(x => x.RelPath.Contains("cover", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+                    .ThenBy(x => x.RelPath.Length)
+                    .ToList();
+
+                long? coverPathId = coverCandidates.Count > 0 ? coverCandidates[0].PathId : null;
+                string? coverPath = coverCandidates.Count > 0 ? coverCandidates[0].RelPath : null;
+
+                // 난이도별 Koreography 차트 (ez/*.asset, nm/*.asset, hd/*.asset 등)
+                var diffGroups = new Dictionary<string, (long? MainPathId, string? MainRel, Dictionary<string, long> Splits)>(StringComparer.OrdinalIgnoreCase);
+                foreach (var (rel, pathId) in items)
+                {
+                    if (!rel.EndsWith(".asset", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var parts = rel.Split('/');
+                    if (parts.Length < 2) continue;
+
+                    string diffDir = parts[0].ToLowerInvariant();
+                    if (diffDir is not ("ez" or "nm" or "hd" or "ex" or "sp" or "normal" or "easy" or "hard"))
+                        continue;
+
+                    if (!diffGroups.TryGetValue(diffDir, out var grp))
+                        grp = (null, null, new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase));
+
+                    if (parts.Length == 2)
+                    {
+                        // e.g. ez/001_nowhere_ez.asset
+                        grp.MainPathId = pathId;
+                        grp.MainRel = rel;
+                    }
+                    else if (parts.Length >= 3 && parts[1].Equals("split", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // e.g. ez/split/001_nowhere_ez_hihat_1.asset
+                        string stem = Path.GetFileNameWithoutExtension(parts[^1]);
+                        string? lane = MatchKnownLaneSuffix(stem);
+                        if (lane != null)
+                            grp.Splits[lane] = pathId;
+                    }
+
+                    diffGroups[diffDir] = grp;
+                }
+
+                var charts = new List<ChartSlot>();
+                foreach (var diff in new[] { "ez", "easy", "nm", "normal", "hd", "hard", "ex", "sp" })
+                {
+                    if (!diffGroups.TryGetValue(diff, out var grp)) continue;
+                    if (grp.MainPathId == null && grp.Splits.Count == 0) continue;
+
+                    string chartName = grp.MainRel != null
+                        ? Path.GetFileNameWithoutExtension(grp.MainRel)
+                        : $"{trackId}_{diff}";
+
+                    charts.Add(new ChartSlot(
+                        chartName,
+                        diff.ToUpperInvariant(),
+                        grp.MainPathId ?? 0,
+                        grp.MainRel ?? diff,
+                        grp.Splits));
+                }
+
+                if (charts.Count == 0) continue;
+
+                string title = DeriveTitle(trackId, mainAudio.RelPath);
+                songs.Add(new SongEntry(
+                    trackId,
+                    title,
+                    bundlePath,
+                    charts,
+                    coverPathId,
+                    coverPath,
+                    string.IsNullOrEmpty(mainAudio.RelPath) ? null : mainAudio.PathId,
+                    string.IsNullOrEmpty(mainAudio.RelPath) ? null : mainAudio.RelPath));
+            }
+
+            songs.Sort((a, b) => string.Compare(a.Id, b.Id, StringComparison.OrdinalIgnoreCase));
+            return songs;
+        }
+    }
+
+    private static List<(string Path, long PathId)> ReadAssetBundleContainer(AssetsManager am, AssetsFileInstance afile)
+    {
+        var result = new List<(string, long)>();
+        foreach (var info in afile.file.GetAssetsOfType(AssetClassID.AssetBundle))
+        {
+            var bf = am.GetBaseField(afile, info);
+            if (bf == null) continue;
+            var container = bf["m_Container"]["Array"];
+            if (container.IsDummy) continue;
+            foreach (var entry in container.Children)
+            {
+                string path = entry["first"].AsString;
+                long pathId = entry["second"]["asset"]["m_PathID"].AsLong;
+                if (!string.IsNullOrEmpty(path) && pathId != 0)
+                    result.Add((path, pathId));
+            }
+        }
+        return result;
+    }
+
+    private static string? MatchKnownLaneSuffix(string stem)
+    {
+        foreach (var lane in KnownLanes)
+        {
+            if (stem.EndsWith("_" + lane, StringComparison.OrdinalIgnoreCase))
+                return lane;
+        }
+        if (stem.EndsWith("_beat", StringComparison.OrdinalIgnoreCase))
+            return "beat";
+        return null;
+    }
+
+    private static string DeriveTitle(string trackId, string? audioRelPath)
+    {
+        if (string.IsNullOrEmpty(audioRelPath))
+            return trackId;
+
+        string stem = Path.GetFileNameWithoutExtension(audioRelPath);
+        if (stem.StartsWith(trackId, StringComparison.OrdinalIgnoreCase))
+        {
+            string trimmed = stem[trackId.Length..].TrimStart('_', '-', ' ');
+            if (!string.IsNullOrWhiteSpace(trimmed))
+                return trimmed;
+        }
+        return stem;
+    }
+
+    public static ParsedChart LoadChart(SongEntry song, ChartSlot slot)
+    {
+        lock (SessionLock)
+        {
+            var (am, _, afile) = EnsureSession(song.BundlePath);
+
+            int sampleRate = 44100;
+            var bpmEvents = new List<BpmEvent>();
+            var trackPathIds = new List<(string? HintLane, long PathId)>();
+            var rawSb = new StringBuilder();
+            rawSb.AppendLine($"Song: {song.Id} - {song.Title}");
+            rawSb.AppendLine($"Chart: {slot.Name} ({slot.Difficulty})");
+
+            // 1. Koreography 최상위 에셋 읽기
+            if (slot.KoreoPathId != 0)
+            {
+                var koreoInfo = afile.file.GetAssetInfo(slot.KoreoPathId);
+                if (koreoInfo != null)
+                {
+                    var kbf = am.GetBaseField(afile, koreoInfo);
+                    if (kbf != null)
+                    {
+                        var srField = kbf["mSampleRate"];
+                        if (!srField.IsDummy && srField.AsInt > 0)
+                            sampleRate = srField.AsInt;
+
+                        rawSb.AppendLine($"SampleRate: {sampleRate}");
+
+                        // mTempoSections
+                        var tempoArr = kbf["mTempoSections"]["Array"];
+                        if (!tempoArr.IsDummy)
+                        {
+                            var rawSections = new List<(int StartSample, double SamplesPerBeat, int BeatsPerMeasure)>();
+                            foreach (var ts in tempoArr.Children)
+                            {
+                                int startSample = ts["startSample"].AsInt;
+                                double spb = ts["samplesPerBeat"].AsDouble;
+                                int bpmMeasure = ts["beatsPerMeasure"].IsDummy ? 4 : ts["beatsPerMeasure"].AsInt;
+                                if (spb > 0)
+                                    rawSections.Add((startSample, spb, bpmMeasure));
+                            }
+                            rawSections.Sort((a, b) => a.StartSample.CompareTo(b.StartSample));
+
+                            double cumMeasure = 0.0;
+                            for (int i = 0; i < rawSections.Count; i++)
+                            {
+                                var cur = rawSections[i];
+                                if (i > 0)
+                                {
+                                    var prev = rawSections[i - 1];
+                                    double deltaSamples = cur.StartSample - prev.StartSample;
+                                    cumMeasure += deltaSamples / (prev.SamplesPerBeat * 4.0);
+                                }
+                                double bpm = 60.0 * sampleRate / cur.SamplesPerBeat;
+                                double timeSec = cur.StartSample / (double)sampleRate;
+                                bpmEvents.Add(new BpmEvent(timeSec, cumMeasure, bpm, cur.StartSample, cur.SamplesPerBeat));
+                                rawSb.AppendLine($"TempoSection[{i}]: sample={cur.StartSample}, spb={cur.SamplesPerBeat:0.###}, bpm={bpm:0.###}, measure={cumMeasure:0.###}");
+                            }
+                        }
+
+                        // mTracks (Koreography 내부 참조)
+                        var tracksArr = kbf["mTracks"]["Array"];
+                        if (!tracksArr.IsDummy)
+                        {
+                            foreach (var ptr in tracksArr.Children)
+                            {
+                                long pid = ptr["m_PathID"].AsLong;
+                                if (pid != 0)
+                                    trackPathIds.Add((null, pid));
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (bpmEvents.Count == 0)
+                bpmEvents.Add(new BpmEvent(0, 0, 120.0, 0, sampleRate * 0.5));
+
+            // mTracks가 비어 있으면 split 트랙 PathId 폴백
+            if (trackPathIds.Count == 0)
+            {
+                foreach (var (lane, pid) in slot.SplitTrackPathIds)
+                    trackPathIds.Add((lane, pid));
+            }
+
+            // 1-b. mTempoSections가 기본값(120 BPM 단일 섹션)인 경우 beat 트랙에서 실제 BPM 복원
+            if (bpmEvents.Count == 1 && Math.Abs(bpmEvents[0].Bpm - 120.0) < 0.01)
+            {
+                long beatPid = 0;
+                if (slot.SplitTrackPathIds.TryGetValue("beat", out var spBeat))
+                    beatPid = spBeat;
+                else
+                {
+                    foreach (var (_, pid) in trackPathIds)
+                    {
+                        var ti = afile.file.GetAssetInfo(pid);
+                        if (ti == null) continue;
+                        var tbf = am.GetBaseField(afile, ti);
+                        if (tbf != null && string.Equals(tbf["mEventID"].AsString, "beat", StringComparison.OrdinalIgnoreCase))
+                        {
+                            beatPid = pid;
+                            break;
+                        }
+                    }
+                }
+
+                if (beatPid != 0)
+                {
+                    var bi = afile.file.GetAssetInfo(beatPid);
+                    var bbf = bi != null ? am.GetBaseField(afile, bi) : null;
+                    var beatArr = bbf?["mEventList"]["Array"];
+                    if (beatArr != null && !beatArr.IsDummy && beatArr.Children.Count >= 4)
+                    {
+                        var starts = beatArr.Children
+                            .Select(e => e["mStartSample"].AsInt)
+                            .OrderBy(x => x)
+                            .ToList();
+                        var deltas = new List<int>();
+                        for (int i = 1; i < starts.Count; i++)
+                        {
+                            int d = starts[i] - starts[i - 1];
+                            if (d > sampleRate / 20) deltas.Add(d);
+                        }
+                        if (deltas.Count > 0)
+                        {
+                            deltas.Sort();
+                            double medianDelta = deltas[deltas.Count / 2];
+                            double inferredBpm = 60.0 * sampleRate / medianDelta;
+                            // 4박(1마디) 단위 beat 트랙이면 4배, 반박(8분) 단위면 절반 보정
+                            while (inferredBpm < 65.0) inferredBpm *= 2.0;
+                            while (inferredBpm > 260.0) inferredBpm /= 2.0;
+                            double roundedBpm = Math.Round(inferredBpm, 2);
+                            double spb = 60.0 * sampleRate / roundedBpm;
+                            bpmEvents[0] = new BpmEvent(0, 0, roundedBpm, 0, spb);
+                            rawSb.AppendLine($"Inferred BPM from beat track: {roundedBpm:0.##} (medianDelta={medianDelta:0.#} samples)");
+                        }
+                    }
+                }
+            }
+
+            double SampleToMeasureBeat(int sample)
+            {
+                BpmEvent active = bpmEvents[0];
+                for (int i = 1; i < bpmEvents.Count; i++)
+                {
+                    if (bpmEvents[i].StartSample <= sample)
+                        active = bpmEvents[i];
+                    else
+                        break;
+                }
+                double deltaSamples = sample - active.StartSample;
+                return active.MeasureBeat + deltaSamples / (active.SamplesPerBeat * 4.0);
+            }
+
+            // 2. 각 KoreographyTrack 읽기
+            var notes = new List<ParsedNote>();
+            var usedLanes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var (hintLane, pid) in trackPathIds)
+            {
+                var tInfo = afile.file.GetAssetInfo(pid);
+                if (tInfo == null) continue;
+                var tbf = am.GetBaseField(afile, tInfo);
+                if (tbf == null) continue;
+
+                string eventId = tbf["mEventID"].IsDummy ? (hintLane ?? "") : tbf["mEventID"].AsString;
+                if (string.IsNullOrWhiteSpace(eventId))
+                    eventId = hintLane ?? "";
+
+                var evArr = tbf["mEventList"]["Array"];
+                int evCount = evArr.IsDummy ? 0 : evArr.Children.Count;
+                rawSb.AppendLine($"Track '{eventId}' (PathID={pid}): {evCount} events");
+
+                if (eventId.Equals("beat", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (!KnownLanes.Contains(eventId, StringComparer.OrdinalIgnoreCase))
+                    continue;
+
+                usedLanes.Add(eventId);
+                if (evArr.IsDummy) continue;
+
+                foreach (var ev in evArr.Children)
+                {
+                    int startSample = ev["mStartSample"].AsInt;
+                    int endSample = ev["mEndSample"].AsInt;
+                    if (endSample < startSample) endSample = startSample;
+
+                    double startSec = startSample / (double)sampleRate;
+                    double endSec = endSample / (double)sampleRate;
+                    double startBeat = SampleToMeasureBeat(startSample);
+                    double endBeat = SampleToMeasureBeat(endSample);
+
+                    notes.Add(new ParsedNote(
+                        startSec,
+                        endSec,
+                        startBeat,
+                        endBeat,
+                        startSample,
+                        endSample,
+                        eventId));
+                }
+            }
+
+            notes.Sort((a, b) =>
+            {
+                int cmp = a.StartSample.CompareTo(b.StartSample);
+                return cmp != 0 ? cmp : string.Compare(a.LaneName, b.LaneName, StringComparison.OrdinalIgnoreCase);
+            });
+
+            double durationSec = notes.Count > 0 ? notes.Max(n => Math.Max(n.TimeSec, n.EndTimeSec)) : 0.0;
+            rawSb.AppendLine($"Total Notes: {notes.Count} (Tap={notes.Count(n => !n.IsHold)}, Hold={notes.Count(n => n.IsHold)}), Duration={durationSec:0.0}s");
+
+            return new ParsedChart(
+                song.Id,
+                slot.Name,
+                sampleRate,
+                bpmEvents[0].Bpm,
+                durationSec,
+                usedLanes.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(),
+                notes,
+                bpmEvents,
+                rawSb.ToString());
+        }
+    }
+
+    public static (int Width, int Height, byte[] Bgra)? LoadCoverBgra(SongEntry song)
+    {
+        if (song.CoverPathId == null) return null;
+
+        lock (SessionLock)
+        {
+            try
+            {
+                var (am, _, afile) = EnsureSession(song.BundlePath);
+                var info = afile.file.GetAssetInfo(song.CoverPathId.Value);
+                if (info == null) return null;
+
+                AssetTypeValueField? texBf = null;
+                var typeId = (AssetClassID)info.TypeId;
+                if (typeId == AssetClassID.Texture2D)
+                {
+                    texBf = am.GetBaseField(afile, info);
+                }
+                else if (typeId == AssetClassID.Sprite)
+                {
+                    var spriteBf = am.GetBaseField(afile, info);
+                    long texPathId = spriteBf["m_RD"]["texture"]["m_PathID"].AsLong;
+                    if (texPathId != 0)
+                    {
+                        var texInfo = afile.file.GetAssetInfo(texPathId);
+                        if (texInfo != null)
+                            texBf = am.GetBaseField(afile, texInfo);
+                    }
+                }
+
+                if (texBf == null) return null;
+                var tex = TextureFile.ReadTextureFile(texBf);
+                byte[] rawTex = tex.FillPictureData(afile);
+                if (rawTex == null || rawTex.Length == 0 || tex.m_Width <= 0 || tex.m_Height <= 0)
+                    return null;
+
+                byte[] bgra = tex.DecodeTextureRaw(rawTex, useBgra: true);
+                if (bgra == null || bgra.Length == 0)
+                    return null;
+
+                int w = tex.m_Width;
+                int h = tex.m_Height;
+                byte[] flipped = new byte[bgra.Length];
+                int stride = w * 4;
+                for (int y = 0; y < h; y++)
+                {
+                    int srcOffset = (h - 1 - y) * stride;
+                    int dstOffset = y * stride;
+                    if (srcOffset + stride <= bgra.Length && dstOffset + stride <= flipped.Length)
+                        Buffer.BlockCopy(bgra, srcOffset, flipped, dstOffset, stride);
+                }
+                return (w, h, flipped);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+
+    public static (byte[] Bytes, string Ext)? ExtractAudioBytes(SongEntry song)
+    {
+        if (song.AudioPathId == null) return null;
+
+        lock (SessionLock)
+        {
+            try
+            {
+                var (am, bun, afile) = EnsureSession(song.BundlePath);
+                var info = afile.file.GetAssetInfo(song.AudioPathId.Value);
+                if (info == null) return null;
+
+                var bf = am.GetBaseField(afile, info);
+                if (bf == null) return null;
+
+                byte[]? fsbBytes = ReadAudioClipResourceBytes(bun, bf);
+                if (fsbBytes == null || fsbBytes.Length == 0) return null;
+
+                if (FsbLoader.TryLoadFsbFromByteArray(fsbBytes, out var bank) &&
+                    bank != null &&
+                    bank.Samples.Count > 0 &&
+                    bank.Samples[0].RebuildAsStandardFileFormat(out byte[]? audio, out string? ext) &&
+                    audio != null &&
+                    !string.IsNullOrEmpty(ext))
+                {
+                    return (audio, ext);
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static byte[]? ReadAudioClipResourceBytes(BundleFileInstance bunInst, AssetTypeValueField bf)
+    {
+        var res = bf["m_Resource"];
+        if (!res.IsDummy)
+        {
+            string source = res["m_Source"].AsString;
+            long offset = res["m_Offset"].AsLong;
+            long size = res["m_Size"].AsLong;
+            if (!string.IsNullOrEmpty(source) && size > 0)
+            {
+                string fileName = Path.GetFileName(source);
+                foreach (var dir in bunInst.file.BlockAndDirInfo.DirectoryInfos)
+                {
+                    if (dir.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase) ||
+                        dir.Name.EndsWith(fileName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var reader = bunInst.file.DataReader;
+                        reader.Position = dir.Offset + offset;
+                        return reader.ReadBytes((int)size);
+                    }
+                }
+            }
+        }
+
+        var rawData = bf["m_AudioData"]["Array"];
+        return !rawData.IsDummy ? rawData.AsByteArray : null;
+    }
+
+    public static void RunInspectCli(string gameRoot, string songId)
+    {
+        var songs = ScanSongs(gameRoot);
+        Console.WriteLine($"Scanned {songs.Count} songs.");
+        var song = songs.FirstOrDefault(s => s.Id.Equals(songId, StringComparison.OrdinalIgnoreCase)) ?? songs.FirstOrDefault();
+        if (song == null)
+        {
+            Console.WriteLine("No songs found.");
+            return;
+        }
+        Console.WriteLine($"Song: {song.Id} | Title: {song.Title} | Charts: {song.Charts.Count} | Cover: {song.CoverContainerPath} | Audio: {song.AudioContainerPath}");
+        lock (SessionLock)
+        {
+            var (am, _, afile) = EnsureSession(song.BundlePath);
+            var slot = song.Charts[0];
+            Console.WriteLine($"Inspecting Koreography PathID={slot.KoreoPathId} ({slot.ContainerPath})");
+            var info = afile.file.GetAssetInfo(slot.KoreoPathId);
+            if (info != null)
+            {
+                var bf = am.GetBaseField(afile, info);
+                DumpFields(bf, 0, 4);
+            }
+            if (slot.SplitTrackPathIds.TryGetValue("hihat_1", out var hhPid))
+            {
+                Console.WriteLine($"Inspecting hihat_1 PathID={hhPid}");
+                var tInfo = afile.file.GetAssetInfo(hhPid);
+                if (tInfo != null)
+                {
+                    var tbf = am.GetBaseField(afile, tInfo);
+                    var evArr = tbf["mEventList"]["Array"];
+                    var spans = evArr.Children.Select(e => e["mEndSample"].AsInt - e["mStartSample"].AsInt).ToList();
+                    Console.WriteLine($"  hihat_1 count={spans.Count}, minSpan={spans.Min()}, maxSpan={spans.Max()}, distinctSpans={string.Join(", ", spans.GroupBy(x => x).OrderByDescending(g => g.Count()).Take(10).Select(g => $"{g.Key}({g.Count()}개)"))}");
+                }
+            }
+        }
+    }
+
+    private static void DumpFields(AssetTypeValueField field, int depth, int maxDepth)
+    {
+        if (field == null || depth > maxDepth) return;
+        string indent = new(' ', depth * 2);
+        string val = field.Value != null ? $" = {field.Value.AsString}" : "";
+        Console.WriteLine($"{indent}{field.FieldName} ({field.TypeName}){val} [children={field.Children.Count}]");
+        int limit = Math.Min(field.Children.Count, 20);
+        for (int i = 0; i < limit; i++)
+            DumpFields(field.Children[i], depth + 1, maxDepth);
+    }
+
+    public static void RunVerifyCli(string gameRoot, string songId)
+    {
+        var songs = ScanSongs(gameRoot);
+        Console.WriteLine($"Total songs: {songs.Count}");
+        var song = songs.FirstOrDefault(s => s.Id.Equals(songId, StringComparison.OrdinalIgnoreCase)) ?? songs.FirstOrDefault();
+        if (song == null)
+        {
+            Console.WriteLine("No songs found.");
+            return;
+        }
+
+        Console.WriteLine($"Verifying: {song.Id} - {song.Title}");
+        var cover = LoadCoverBgra(song);
+        Console.WriteLine($"  Cover: {(cover is { } c ? $"{c.Width}x{c.Height} ({c.Bgra.Length:N0} B)" : "NONE")}");
+        var audio = ExtractAudioBytes(song);
+        Console.WriteLine($"  Audio: {(audio is { } a ? $"{a.Ext} ({a.Bytes.Length:N0} B)" : "NONE")}");
+
+        foreach (var slot in song.Charts)
+        {
+            var chart = LoadChart(song, slot);
+            string bms = BmsExporter.ToBms(chart, song.Title);
+            int bmsLines = bms.Split('\n').Length;
+            Console.WriteLine($"  Chart [{slot.Difficulty}] {slot.Name}: BPM={chart.InitialBpm:0.##}, Notes={chart.Notes.Count} (Tap={chart.TapCount}, Hold={chart.HoldCount}), Lanes={string.Join(",", chart.LaneNames)}, BMS={bmsLines} lines");
+        }
+    }
+}

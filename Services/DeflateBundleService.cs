@@ -572,22 +572,30 @@ public static class DeflateBundleService
         return null;
     }
 
-    private const long MaxAudioResourceBytes = 256L * 1024 * 1024;
+    /// <summary>
+    /// 오디오 클립·텍스처 같은 리소스 한 개의 최대 크기. 뷰어 7종이 같은 값을 쓴다.
+    /// 정상 게임 데이터는 수십 MB 안쪽이고, 8K RGBA 텍스처(256MB)도 들어간다.
+    /// </summary>
+    public const long MaxResourceBytes = 512L * 1024 * 1024;
 
+    /// <summary>
+    /// 번들 안 리소스 조각(디렉터리 엔트리 기준 offset/size)이 엔트리와 스트림 범위 안에 있고
+    /// 상한 이하인지 확인한다. 손상된 값으로 음수 위치를 잡거나 거대한 버퍼를 할당하지 않게 한다.
+    /// <paramref name="streamLength"/>가 음수면(길이를 모르는 스트림) 스트림 범위 검사는 건너뛴다.
+    /// </summary>
     public static bool IsValidResourceSlice(long dirOffset, long dirSize, long offset, long size, long streamLength)
     {
         if (dirOffset < 0 || dirSize < 0 || offset < 0 || size <= 0)
             return false;
-        if (size > MaxAudioResourceBytes || size > int.MaxValue)
+        if (size > MaxResourceBytes || size > int.MaxValue)
             return false;
-        if (dirSize > 0 && (offset > dirSize || size > dirSize - offset))
+        if (offset > dirSize || size > dirSize - offset)
             return false;
         if (streamLength >= 0)
         {
             if (dirOffset > streamLength || offset > streamLength - dirOffset)
                 return false;
-            long start = dirOffset + offset;
-            if (size > streamLength - start)
+            if (size > streamLength - (dirOffset + offset))
                 return false;
         }
         return true;

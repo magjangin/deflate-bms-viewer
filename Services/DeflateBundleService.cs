@@ -572,6 +572,27 @@ public static class DeflateBundleService
         return null;
     }
 
+    private const long MaxAudioResourceBytes = 256L * 1024 * 1024;
+
+    public static bool IsValidResourceSlice(long dirOffset, long dirSize, long offset, long size, long streamLength)
+    {
+        if (dirOffset < 0 || dirSize < 0 || offset < 0 || size <= 0)
+            return false;
+        if (size > MaxAudioResourceBytes || size > int.MaxValue)
+            return false;
+        if (dirSize > 0 && (offset > dirSize || size > dirSize - offset))
+            return false;
+        if (streamLength >= 0)
+        {
+            if (dirOffset > streamLength || offset > streamLength - dirOffset)
+                return false;
+            long start = dirOffset + offset;
+            if (size > streamLength - start)
+                return false;
+        }
+        return true;
+    }
+
     private static byte[]? ReadAudioClipResourceBytes(BundleFileInstance bunInst, AssetTypeValueField bf)
     {
         var res = bf["m_Resource"];
@@ -589,6 +610,9 @@ public static class DeflateBundleService
                         dir.Name.EndsWith(fileName, StringComparison.OrdinalIgnoreCase))
                     {
                         var reader = bunInst.file.DataReader;
+                        long streamLength = reader.BaseStream.CanSeek ? reader.BaseStream.Length : -1;
+                        if (!IsValidResourceSlice(dir.Offset, dir.DecompressedSize, offset, size, streamLength))
+                            return null;
                         reader.Position = dir.Offset + offset;
                         return reader.ReadBytes((int)size);
                     }

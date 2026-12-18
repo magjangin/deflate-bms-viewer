@@ -12,6 +12,18 @@ A standalone bundle BMS viewer & exporter for **DEFLATE (`dizzylab.castor`)**.
 - Converts to `.bms` in the `#BMSEDITER_PROFILE deflate` format (channels `16, 11, 12, 13, 14`, `#WAV01~09` short notes, `#WAV0A~0P` hold pairs)
 - Whole-folder export: `.bms` for every difficulty + `music.ogg` (lossless conversion with Fmod5Sharp) + `cover.png`
 
+## BMS Output Rules
+- Channels and keysound codes follow the `#BMSEDITER_PROFILE` format above.
+- Audio offset: measure 0 is the start sample of the first `mTempoSections` entry; earlier notes are shifted by whole measures and the offset accounts for it. `#BMSEDITER_OFFSET <ms>` is written right below `#BMSEDITER_PROFILE` in `0.####` format and omitted when 0 (editor rule: chart time = audio time + ms/1000, limited to ±60000 ms).
+- Collisions: events that land on the same channel and slot (192 per measure) are never overwritten. A hold end wins and the following hold start/note is moved 1/768 measure later; distinct times that round to the same slot are placed at their own 1/768 position. Simultaneous notes go to the 2P spare channels (`26/21/22/23/24`); a hold checks both its start and end and is placed on a single channel (1P or 2P). Truly simultaneous notes that still cannot be placed are merged, and the status bar shows a "N notes overlapped and were merged" warning.
+- BPM table: BPM values are rounded to the printed precision (3 decimals) and registered once in `#BPM01-FF`; beyond 255 distinct values the remaining changes cannot be written and a warning is shown.
+- File names: Windows-invalid characters in bundle/asset names (`<>:"/\|?*`, control characters) become `_`, trailing dots/spaces are removed, reserved names (`CON`, `PRN`, `AUX`, `NUL`, `COM1-9`, `LPT1-9`) get a `_` prefix, and duplicates within one folder export become `name (2).bms`.
+
+## Known Limitations
+- In chained holds (end and next start at the same instant) the next start is written 1/768 measure late.
+- BPM recovered from the `beat` track is an estimate, so songs without tempo data may drift slightly from the beat grid.
+- Simultaneous notes for which both the 1P and 2P channels are taken are merged with a warning.
+
 ## Tech Stack
 - `.NET 10.0`
 - `Avalonia 12.2.1`

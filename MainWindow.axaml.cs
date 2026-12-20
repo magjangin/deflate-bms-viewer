@@ -19,6 +19,7 @@ public partial class MainWindow : Window
     private SongEntry? _currentSong;
     private ParsedChart? _currentChart;
     private WriteableBitmap? _currentCoverBitmap;
+    private WriteableBitmap? _activeExportCover;
     private string _currentBms = string.Empty;
     private string _currentWarning = string.Empty;
     // 늦게 끝난 이전 로드 결과가 현재 선택을 덮어쓰지 않도록 요청 세대 번호로 구분
@@ -29,6 +30,12 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        Closed += (_, _) =>
+        {
+            CoverImage.Source = null;
+            ReplaceCoverBitmap(null);
+            DeflateBundleService.UnloadSession();
+        };
         PathBox.Text = DeflateBundleService.DefaultGamePath;
         _ = ScanAsync();
     }
@@ -45,12 +52,16 @@ public partial class MainWindow : Window
         ChartCombo.ItemsSource = null;
         _currentSong = null;
         _currentChart = null;
-        _currentCoverBitmap = null;
+        _currentSlots = [];
+        CoverImage.Source = null;
+        ReplaceCoverBitmap(null);
         _currentBms = string.Empty;
         _currentWarning = string.Empty;
-        CoverImage.Source = null;
         NoCoverText.IsVisible = true;
         SongTitleText.Text = "곡을 선택하세요";
+        ChartInfoText.Text = "곡과 차트를 선택하면 커버와 BMS가 표시됩니다.";
+        BmsPreviewBox.Text = string.Empty;
+        RawPreviewBox.Text = string.Empty;
         UpdateExportButtons();
 
         try
@@ -93,10 +104,13 @@ public partial class MainWindow : Window
         _currentWarning = string.Empty;
         _currentSlots = [];
         UpdateExportButtons();
-        _currentCoverBitmap = null;
-        SongTitleText.Text = $"{song.Id} - {song.Title}";
-        ChartCombo.ItemsSource = null;
         CoverImage.Source = null;
+        ReplaceCoverBitmap(null);
+        SongTitleText.Text = $"{song.Id} - {song.Title}";
+        ChartInfoText.Text = "차트를 불러오는 중...";
+        BmsPreviewBox.Text = string.Empty;
+        RawPreviewBox.Text = string.Empty;
+        ChartCombo.ItemsSource = null;
         NoCoverText.IsVisible = true;
 
         try
@@ -112,9 +126,23 @@ public partial class MainWindow : Window
                     AlphaFormat.Unpremul);
                 using (var fb = wb.Lock())
                 {
-                    Marshal.Copy(c.Bgra, 0, fb.Address, Math.Min(c.Bgra.Length, fb.RowBytes * c.Height));
+                    int srcStride = c.Width * 4;
+                    if (fb.RowBytes == srcStride)
+                    {
+                        Marshal.Copy(c.Bgra, 0, fb.Address, Math.Min(c.Bgra.Length, srcStride * c.Height));
+                    }
+                    else
+                    {
+                        int copyLen = Math.Min(srcStride, fb.RowBytes);
+                        for (int y = 0; y < c.Height; y++)
+                        {
+                            int srcOffset = y * srcStride;
+                            if (srcOffset + copyLen > c.Bgra.Length) break;
+                            Marshal.Copy(c.Bgra, srcOffset, fb.Address + y * fb.RowBytes, copyLen);
+                        }
+                    }
                 }
-                _currentCoverBitmap = wb;
+                ReplaceCoverBitmap(wb);
                 CoverImage.Source = wb;
                 NoCoverText.IsVisible = false;
             }
@@ -133,12 +161,10 @@ public partial class MainWindow : Window
 
     private async void OnChartSelected(object? sender, SelectionChangedEventArgs e)
     {
-        int songIdx = SongList.SelectedIndex;
+        var song = _currentSong;
         int chartIdx = ChartCombo.SelectedIndex;
-        if (songIdx < 0 || songIdx >= _filteredSongs.Count) return;
-        if (chartIdx < 0 || chartIdx >= _currentSlots.Count) return;
+        if (song == null || chartIdx < 0 || chartIdx >= _currentSlots.Count) return;
 
-        var song = _filteredSongs[songIdx];
         var slot = _currentSlots[chartIdx];
         int generation = ++_chartLoadGeneration;
         _currentChart = null;
@@ -188,6 +214,8 @@ public partial class MainWindow : Window
             });
             if (file == null) return;
             await using var stream = await file.OpenWriteAsync();
+            if (stream.CanSeek)
+                stream.SetLength(0);
             await using var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false));
             await writer.WriteAsync(bms);
             StatusText.Text = WithWarning($"저장됨: {file.Name}", warning);
@@ -229,6 +257,7 @@ public partial class MainWindow : Window
         var song = _currentSong;
         var slots = _currentSlots.ToList();
         var coverBmp = _currentCoverBitmap;
+        _activeExportCover = coverBmp;
         BeginExport();
         try
         {
@@ -245,7 +274,6 @@ public partial class MainWindow : Window
 
             string safeFolder = FileNameSanitizer.Sanitize($"{song.Id}_{song.Title}", "song");
             string outDir = Path.Combine(parentDir, safeFolder);
-            Directory.CreateDirectory(outDir);
 
             int bmsSaved = 0;
             int mergedNotes = 0;
@@ -253,6 +281,7 @@ public partial class MainWindow : Window
             bool audioSaved = false;
             await Task.Run(() =>
             {
+                Directory.CreateDirectory(outDir);
                 var audio = DeflateBundleService.ExtractAudioBytes(song);
                 if (audio is { } a)
                 {
@@ -289,8 +318,19 @@ public partial class MainWindow : Window
         }
         finally
         {
+            if (_activeExportCover != null && !ReferenceEquals(_activeExportCover, _currentCoverBitmap))
+                _activeExportCover.Dispose();
+            _activeExportCover = null;
             EndExport();
         }
+    }
+
+    private void ReplaceCoverBitmap(WriteableBitmap? next)
+    {
+        var previous = _currentCoverBitmap;
+        _currentCoverBitmap = next;
+        if (previous != null && !ReferenceEquals(previous, next) && !ReferenceEquals(previous, _activeExportCover))
+            previous.Dispose();
     }
 
     private void BeginExport()

@@ -17,6 +17,7 @@ public sealed class BmsEventGrid
     public const int FineTicks = 768;
     private const int FinePerBase = FineTicks / BaseTicks;
     private const double SameTimeEpsilon = 1e-9;
+    private const double MaxMeasure = 1_000_000.0;
 
     private readonly record struct Slot(string Code, bool IsEnd, double Beat);
 
@@ -108,6 +109,7 @@ public sealed class BmsEventGrid
     /// <summary>배치 가능한 칸을 찾는다(상태 변경 없음). 없으면 -1.</summary>
     private long Resolve(string channel, double beat, bool isEnd, long minPos)
     {
+        if (!double.IsFinite(beat) || beat > MaxMeasure) return -1;
         long g = BasePos(beat);
         if (g < minPos)
         {

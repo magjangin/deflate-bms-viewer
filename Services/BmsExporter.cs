@@ -21,12 +21,16 @@ public static class BmsExporter
 
     public static BmsExportResult Export(ParsedChart chart, string? titleOverride = null)
     {
+        double initialBpm = double.IsFinite(chart.InitialBpm) && chart.InitialBpm > 0 ? chart.InitialBpm : 120.0;
+        string safeTitle = (titleOverride ?? chart.SongId).Replace("\r", " ").Replace("\n", " ");
+        string safeChartName = chart.ChartName.Replace("\r", " ").Replace("\n", " ");
+
         var sb = new StringBuilder();
         sb.AppendLine("*---------------------- HEADER FIELD");
         sb.AppendLine("#PLAYER 1");
-        sb.AppendLine($"#TITLE {titleOverride ?? chart.SongId} [{chart.ChartName}]");
+        sb.AppendLine($"#TITLE {safeTitle} [{safeChartName}]");
         sb.AppendLine("#SUBTITLE DEFLATE");
-        sb.AppendLine($"#BPM {chart.InitialBpm.ToString("0.###", CultureInfo.InvariantCulture)}");
+        sb.AppendLine($"#BPM {initialBpm.ToString("0.###", CultureInfo.InvariantCulture)}");
         sb.AppendLine("#BMSEDITER_PROFILE deflate");
 
         var warnings = new List<string>();
@@ -37,7 +41,11 @@ public static class BmsExporter
         int droppedBpmChanges = 0;
         foreach (var ev in chart.BpmEvents.Skip(1))
         {
+            if (!double.IsFinite(ev.Bpm) || ev.Bpm <= 0 || !double.IsFinite(ev.MeasureBeat))
+                continue;
             double key = Math.Round(ev.Bpm, 3);
+            if (key <= 0)
+                continue;
             if (!bpmIds.ContainsKey(key))
             {
                 if (bpmIds.Count >= MaxBpmTableSize)
@@ -57,9 +65,17 @@ public static class BmsExporter
             warnings.Add($"BPM 종류가 {MaxBpmTableSize}개를 넘어 BPM 변경 {droppedBpmChanges}개를 출력하지 못했습니다");
 
         // 0마디보다 앞선 노트가 있으면 마디 단위로 뒤로 밀어 전부 담는다 (오프셋에 반영됨)
-        double minBeat = chart.Notes.Count > 0 ? chart.Notes.Min(n => n.MeasureBeat) : 0.0;
-        if (chart.BpmEvents.Count > 0)
-            minBeat = Math.Min(minBeat, chart.BpmEvents.Min(b => b.MeasureBeat));
+        double minBeat = 0.0;
+        foreach (var n in chart.Notes)
+        {
+            if (double.IsFinite(n.MeasureBeat) && n.MeasureBeat < minBeat)
+                minBeat = n.MeasureBeat;
+        }
+        foreach (var b in chart.BpmEvents)
+        {
+            if (double.IsFinite(b.MeasureBeat) && b.MeasureBeat < minBeat)
+                minBeat = b.MeasureBeat;
+        }
         double beatShift = minBeat < 0 ? Math.Ceiling(-minBeat) : 0.0;
 
         double? offsetMs = ComputeEditorOffsetMs(chart, emittedBpmChanges, beatShift);
@@ -161,7 +177,8 @@ public static class BmsExporter
             return null;
         }
 
-        double chartSec = ChartSecondsAt(Math.Round(chart.InitialBpm, 3), emittedBpmChanges, anchorBeat + beatShift, beatShift);
+        double initialBpm = double.IsFinite(chart.InitialBpm) && chart.InitialBpm > 0 ? chart.InitialBpm : 120.0;
+        double chartSec = ChartSecondsAt(Math.Round(initialBpm, 3), emittedBpmChanges, anchorBeat + beatShift, beatShift);
         return (chartSec - anchorTimeSec) * 1000.0;
     }
 
@@ -170,14 +187,14 @@ public static class BmsExporter
     {
         double sec = 0.0;
         double curBeat = 0.0;
-        double bpm = initialBpm > 0 ? initialBpm : 120.0;
+        double bpm = double.IsFinite(initialBpm) && initialBpm > 0 ? initialBpm : 120.0;
         foreach (var (changeBeat, changeBpm) in bpmChanges.OrderBy(c => c.Beat))
         {
             double b = Math.Max(0, changeBeat + beatShift);
             if (b >= beat) break;
             sec += (b - curBeat) * 240.0 / bpm;
             curBeat = b;
-            if (changeBpm > 0) bpm = changeBpm;
+            if (double.IsFinite(changeBpm) && changeBpm > 0) bpm = changeBpm;
         }
         return sec + (beat - curBeat) * 240.0 / bpm;
     }

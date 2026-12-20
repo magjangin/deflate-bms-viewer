@@ -52,4 +52,68 @@ public sealed class ResourceGuardTests
         Assert.True(DeflateBundleService.IsValidResourceSlice(100, 1000, 0, 500, streamLength: -1));
         Assert.False(DeflateBundleService.IsValidResourceSlice(100, 1000, 900, 500, streamLength: -1));
     }
+
+    [Fact]
+    public void IsValidCoverDimensions_ValidatesBoundsAndBufferSize()
+    {
+        Assert.True(DeflateBundleService.IsValidCoverDimensions(512, 512, -1));
+        Assert.True(DeflateBundleService.IsValidCoverDimensions(512, 512, 512L * 512 * 4));
+        Assert.False(DeflateBundleService.IsValidCoverDimensions(512, 512, 512L * 512 * 4 - 1));
+        Assert.False(DeflateBundleService.IsValidCoverDimensions(0, 512, -1));
+        Assert.False(DeflateBundleService.IsValidCoverDimensions(20000, 100, -1));
+        Assert.False(DeflateBundleService.IsValidCoverDimensions(10000, 10000, -1)); // exceeds 128 MiB cap
+    }
+
+    [Fact]
+    public void FindCandidateBundles_PrioritizesTrackBundleOverLargerStoreCatalog()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "deflate_bms_test_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string aaDir = Path.Combine(root, "DEFLATE_Data", "StreamingAssets", "aa", "StandaloneWindows64");
+            Directory.CreateDirectory(aaDir);
+            string storeBundle = Path.Combine(aaDir, "defaultlocalgroup_assets_storecatalog_abc.bundle");
+            string trackBundle = Path.Combine(aaDir, "defaultlocalgroup_assets__track_def.bundle");
+            string videoBundle = Path.Combine(aaDir, "defaultlocalgroup_assets__videos_ghi.bundle");
+
+            File.WriteAllBytes(storeBundle, new byte[4096]);
+            File.WriteAllBytes(trackBundle, new byte[512]);
+            File.WriteAllBytes(videoBundle, new byte[128]);
+
+            Assert.Equal(trackBundle, DeflateBundleService.FindMainBundle(root));
+            var ordered = DeflateBundleService.FindCandidateBundles(root);
+            Assert.Equal(3, ordered.Count);
+            Assert.Equal(trackBundle, ordered[0]);
+            Assert.Equal(storeBundle, ordered[1]);
+            Assert.Equal(videoBundle, ordered[2]);
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void FindMainBundle_SupportsLegacyAllBundle()
+    {
+        string root = Path.Combine(Path.GetTempPath(), "deflate_bms_legacy_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string aaDir = Path.Combine(root, "DEFLATE_Data", "StreamingAssets", "aa", "StandaloneWindows64");
+            Directory.CreateDirectory(aaDir);
+            string allBundle = Path.Combine(aaDir, "defaultlocalgroup_assets_all_legacy.bundle");
+            string otherBundle = Path.Combine(aaDir, "other_large.bundle");
+
+            File.WriteAllBytes(allBundle, new byte[256]);
+            File.WriteAllBytes(otherBundle, new byte[2048]);
+
+            Assert.Equal(allBundle, DeflateBundleService.FindMainBundle(root));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+                Directory.Delete(root, recursive: true);
+        }
+    }
 }

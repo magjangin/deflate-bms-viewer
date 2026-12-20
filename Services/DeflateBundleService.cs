@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using AssetsTools.NET;
 using AssetsTools.NET.Extra;
@@ -37,41 +38,96 @@ public static class DeflateBundleService
             }
 
             _am?.UnloadAll(true);
-            var am = new AssetsManager();
-            // 1.08GB 번들을 메모리에 통째로 풀지 않고 LZ4 청크 스트리밍으로 연다
-            var bun = am.LoadBundleFile(bundlePath, unpackIfPacked: false);
-            var afile = am.LoadAssetsFileFromBundle(bun, 0, loadDeps: false);
+            _am = null;
+            _bunInst = null;
+            _afileInst = null;
+            _loadedBundlePath = null;
 
-            _am = am;
-            _bunInst = bun;
-            _afileInst = afile;
-            _loadedBundlePath = bundlePath;
-            return (am, bun, afile);
+            var am = new AssetsManager();
+            try
+            {
+                // 대용량 번들을 메모리에 통째로 풀지 않고 LZ4 청크 스트리밍으로 연다
+                var bun = am.LoadBundleFile(bundlePath, unpackIfPacked: false)
+                    ?? throw new InvalidOperationException($"번들 파일을 열 수 없습니다: {bundlePath}");
+                var afile = am.LoadAssetsFileFromBundle(bun, 0, loadDeps: false)
+                    ?? throw new InvalidOperationException($"번들에서 에셋 파일을 찾을 수 없습니다: {bundlePath}");
+
+                _am = am;
+                _bunInst = bun;
+                _afileInst = afile;
+                _loadedBundlePath = bundlePath;
+                return (am, bun, afile);
+            }
+            catch
+            {
+                am.UnloadAll(true);
+                throw;
+            }
         }
     }
 
-    public static string? FindMainBundle(string gameRoot)
+    public static void UnloadSession()
+    {
+        lock (SessionLock)
+        {
+            _am?.UnloadAll(true);
+            _am = null;
+            _bunInst = null;
+            _afileInst = null;
+            _loadedBundlePath = null;
+        }
+    }
+
+    public static string? FindMainBundle(string gameRoot) =>
+        FindCandidateBundles(gameRoot).FirstOrDefault();
+
+    public static IReadOnlyList<string> FindCandidateBundles(string gameRoot)
     {
         if (string.IsNullOrWhiteSpace(gameRoot) || !Directory.Exists(gameRoot))
-            return null;
+            return [];
 
         string aaDir = Path.Combine(gameRoot, "DEFLATE_Data", "StreamingAssets", "aa", "StandaloneWindows64");
         if (!Directory.Exists(aaDir))
-            return null;
+            return [];
 
-        return Directory.GetFiles(aaDir, "defaultlocalgroup_assets_all_*.bundle")
-            .OrderByDescending(f => new FileInfo(f).Length)
-            .FirstOrDefault()
-            ?? Directory.GetFiles(aaDir, "*.bundle")
-                .OrderByDescending(f => new FileInfo(f).Length)
-                .FirstOrDefault();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>();
+        void AddPattern(string pattern)
+        {
+            var matches = Directory.GetFiles(aaDir, pattern)
+                .Select(path => (Path: path, Length: new FileInfo(path).Length))
+                .OrderByDescending(x => x.Length);
+            foreach (var (path, _) in matches)
+            {
+                if (seen.Add(path))
+                    result.Add(path);
+            }
+        }
+
+        // Build 27472588+ 분할 번들(_track) 우선, 구형 단일 번들(all) 및 이름 변경 폴백
+        AddPattern("defaultlocalgroup_assets__track_*.bundle");
+        AddPattern("defaultlocalgroup_assets_all_*.bundle");
+        AddPattern("*track*.bundle");
+        AddPattern("*.bundle");
+        return result;
     }
 
     public static IReadOnlyList<SongEntry> ScanSongs(string gameRoot)
     {
-        string? bundlePath = FindMainBundle(gameRoot);
-        if (bundlePath == null) return [];
+        var candidates = FindCandidateBundles(gameRoot);
+        if (candidates.Count == 0) return [];
 
+        foreach (var bundlePath in candidates)
+        {
+            var songs = ScanSongsFromBundle(bundlePath);
+            if (songs.Count > 0)
+                return songs;
+        }
+        return [];
+    }
+
+    private static IReadOnlyList<SongEntry> ScanSongsFromBundle(string bundlePath)
+    {
         lock (SessionLock)
         {
             var (am, _, afile) = EnsureSession(bundlePath);
@@ -215,8 +271,11 @@ public static class DeflateBundleService
             if (container.IsDummy) continue;
             foreach (var entry in container.Children)
             {
-                string path = entry["first"].AsString;
-                long pathId = entry["second"]["asset"]["m_PathID"].AsLong;
+                var firstField = entry["first"];
+                var pathIdField = entry["second"]["asset"]["m_PathID"];
+                if (firstField.IsDummy || pathIdField.IsDummy) continue;
+                string? path = firstField.AsString;
+                long pathId = pathIdField.AsLong;
                 if (!string.IsNullOrEmpty(path) && pathId != 0)
                     result.Add((path, pathId));
             }
@@ -286,10 +345,13 @@ public static class DeflateBundleService
                             var rawSections = new List<(int StartSample, double SamplesPerBeat, int BeatsPerMeasure)>();
                             foreach (var ts in tempoArr.Children)
                             {
-                                int startSample = ts["startSample"].AsInt;
-                                double spb = ts["samplesPerBeat"].AsDouble;
+                                var startField = ts["startSample"];
+                                var spbField = ts["samplesPerBeat"];
+                                if (startField.IsDummy || spbField.IsDummy) continue;
+                                int startSample = startField.AsInt;
+                                double spb = spbField.AsDouble;
                                 int bpmMeasure = ts["beatsPerMeasure"].IsDummy ? 4 : ts["beatsPerMeasure"].AsInt;
-                                if (spb > 0)
+                                if (double.IsFinite(spb) && spb > 0)
                                     rawSections.Add((startSample, spb, bpmMeasure));
                             }
                             rawSections.Sort((a, b) => a.StartSample.CompareTo(b.StartSample));
@@ -301,10 +363,11 @@ public static class DeflateBundleService
                                 if (i > 0)
                                 {
                                     var prev = rawSections[i - 1];
-                                    double deltaSamples = cur.StartSample - prev.StartSample;
+                                    double deltaSamples = (double)cur.StartSample - prev.StartSample;
                                     cumMeasure += deltaSamples / (prev.SamplesPerBeat * 4.0);
                                 }
                                 double bpm = 60.0 * sampleRate / cur.SamplesPerBeat;
+                                if (!double.IsFinite(bpm) || bpm <= 0) continue;
                                 double timeSec = cur.StartSample / (double)sampleRate;
                                 bpmEvents.Add(new BpmEvent(timeSec, cumMeasure, bpm, cur.StartSample, cur.SamplesPerBeat));
                                 rawSb.AppendLine($"TempoSection[{i}]: sample={cur.StartSample}, spb={cur.SamplesPerBeat:0.###}, bpm={bpm:0.###}, measure={cumMeasure:0.###}");
@@ -336,6 +399,20 @@ public static class DeflateBundleService
                     trackPathIds.Add((lane, pid));
             }
 
+            // 동일 트랙을 beat 탐색과 이벤트 읽기에서 두 번 역직렬화하지 않도록 로컬 캐시
+            var trackCache = new Dictionary<long, AssetTypeValueField>();
+            AssetTypeValueField? GetTrackBaseField(long pid)
+            {
+                if (trackCache.TryGetValue(pid, out var cached))
+                    return cached;
+                var ti = afile.file.GetAssetInfo(pid);
+                if (ti == null) return null;
+                var tbf = am.GetBaseField(afile, ti);
+                if (tbf != null)
+                    trackCache[pid] = tbf;
+                return tbf;
+            }
+
             // 1-b. mTempoSections가 기본값(120 BPM 단일 섹션)인 경우 beat 트랙에서 실제 BPM 복원
             if (bpmEvents.Count == 1 && Math.Abs(bpmEvents[0].Bpm - 120.0) < 0.01)
             {
@@ -346,10 +423,10 @@ public static class DeflateBundleService
                 {
                     foreach (var (_, pid) in trackPathIds)
                     {
-                        var ti = afile.file.GetAssetInfo(pid);
-                        if (ti == null) continue;
-                        var tbf = am.GetBaseField(afile, ti);
-                        if (tbf != null && string.Equals(tbf["mEventID"].AsString, "beat", StringComparison.OrdinalIgnoreCase))
+                        var tbf = GetTrackBaseField(pid);
+                        var evIdField = tbf?["mEventID"];
+                        if (evIdField != null && !evIdField.IsDummy &&
+                            string.Equals(evIdField.AsString, "beat", StringComparison.OrdinalIgnoreCase))
                         {
                             beatPid = pid;
                             break;
@@ -359,19 +436,19 @@ public static class DeflateBundleService
 
                 if (beatPid != 0)
                 {
-                    var bi = afile.file.GetAssetInfo(beatPid);
-                    var bbf = bi != null ? am.GetBaseField(afile, bi) : null;
+                    var bbf = GetTrackBaseField(beatPid);
                     var beatArr = bbf?["mEventList"]["Array"];
                     if (beatArr != null && !beatArr.IsDummy && beatArr.Children.Count >= 4)
                     {
                         var starts = beatArr.Children
+                            .Where(e => !e["mStartSample"].IsDummy)
                             .Select(e => e["mStartSample"].AsInt)
                             .OrderBy(x => x)
                             .ToList();
-                        var deltas = new List<int>();
+                        var deltas = new List<long>();
                         for (int i = 1; i < starts.Count; i++)
                         {
-                            int d = starts[i] - starts[i - 1];
+                            long d = (long)starts[i] - starts[i - 1];
                             if (d > sampleRate / 20) deltas.Add(d);
                         }
                         if (deltas.Count > 0)
@@ -379,13 +456,16 @@ public static class DeflateBundleService
                             deltas.Sort();
                             double medianDelta = deltas[deltas.Count / 2];
                             double inferredBpm = 60.0 * sampleRate / medianDelta;
-                            // 4박(1마디) 단위 beat 트랙이면 4배, 반박(8분) 단위면 절반 보정
-                            while (inferredBpm < 65.0) inferredBpm *= 2.0;
-                            while (inferredBpm > 260.0) inferredBpm /= 2.0;
-                            double roundedBpm = Math.Round(inferredBpm, 2);
-                            double spb = 60.0 * sampleRate / roundedBpm;
-                            bpmEvents[0] = new BpmEvent(0, 0, roundedBpm, 0, spb);
-                            rawSb.AppendLine($"Inferred BPM from beat track: {roundedBpm:0.##} (medianDelta={medianDelta:0.#} samples)");
+                            if (double.IsFinite(inferredBpm) && inferredBpm > 0)
+                            {
+                                // 4박(1마디) 단위 beat 트랙이면 4배, 반박(8분) 단위면 절반 보정
+                                while (inferredBpm < 65.0) inferredBpm *= 2.0;
+                                while (inferredBpm > 260.0) inferredBpm /= 2.0;
+                                double roundedBpm = Math.Round(inferredBpm, 2);
+                                double spb = 60.0 * sampleRate / roundedBpm;
+                                bpmEvents[0] = new BpmEvent(0, 0, roundedBpm, 0, spb);
+                                rawSb.AppendLine($"Inferred BPM from beat track: {roundedBpm:0.##} (medianDelta={medianDelta:0.#} samples)");
+                            }
                         }
                     }
                 }
@@ -411,9 +491,7 @@ public static class DeflateBundleService
 
             foreach (var (hintLane, pid) in trackPathIds)
             {
-                var tInfo = afile.file.GetAssetInfo(pid);
-                if (tInfo == null) continue;
-                var tbf = am.GetBaseField(afile, tInfo);
+                var tbf = GetTrackBaseField(pid);
                 if (tbf == null) continue;
 
                 string eventId = tbf["mEventID"].IsDummy ? (hintLane ?? "") : tbf["mEventID"].AsString;
@@ -434,8 +512,11 @@ public static class DeflateBundleService
 
                 foreach (var ev in evArr.Children)
                 {
-                    int startSample = ev["mStartSample"].AsInt;
-                    int endSample = ev["mEndSample"].AsInt;
+                    var startField = ev["mStartSample"];
+                    if (startField.IsDummy) continue;
+                    int startSample = startField.AsInt;
+                    var endField = ev["mEndSample"];
+                    int endSample = endField.IsDummy ? startSample : endField.AsInt;
                     if (endSample < startSample) endSample = startSample;
 
                     double startSec = startSample / (double)sampleRate;
@@ -497,7 +578,8 @@ public static class DeflateBundleService
                 else if (typeId == AssetClassID.Sprite)
                 {
                     var spriteBf = am.GetBaseField(afile, info);
-                    long texPathId = spriteBf["m_RD"]["texture"]["m_PathID"].AsLong;
+                    var texPidField = spriteBf?["m_RD"]["texture"]["m_PathID"];
+                    long texPathId = texPidField != null && !texPidField.IsDummy ? texPidField.AsLong : 0;
                     if (texPathId != 0)
                     {
                         var texInfo = afile.file.GetAssetInfo(texPathId);
@@ -508,29 +590,33 @@ public static class DeflateBundleService
 
                 if (texBf == null) return null;
                 var tex = TextureFile.ReadTextureFile(texBf);
+                if (!IsValidCoverDimensions(tex.m_Width, tex.m_Height, -1))
+                    return null;
+
                 byte[] rawTex = tex.FillPictureData(afile);
-                if (rawTex == null || rawTex.Length == 0 || tex.m_Width <= 0 || tex.m_Height <= 0)
+                if (rawTex == null || rawTex.Length == 0)
                     return null;
 
                 byte[] bgra = tex.DecodeTextureRaw(rawTex, useBgra: true);
-                if (bgra == null || bgra.Length == 0)
+                if (bgra == null || !IsValidCoverDimensions(tex.m_Width, tex.m_Height, bgra.Length))
                     return null;
 
                 int w = tex.m_Width;
                 int h = tex.m_Height;
-                byte[] flipped = new byte[bgra.Length];
                 int stride = w * 4;
+                int byteCount = stride * h;
+                byte[] flipped = new byte[byteCount];
                 for (int y = 0; y < h; y++)
                 {
                     int srcOffset = (h - 1 - y) * stride;
                     int dstOffset = y * stride;
-                    if (srcOffset + stride <= bgra.Length && dstOffset + stride <= flipped.Length)
-                        Buffer.BlockCopy(bgra, srcOffset, flipped, dstOffset, stride);
+                    Buffer.BlockCopy(bgra, srcOffset, flipped, dstOffset, stride);
                 }
                 return (w, h, flipped);
             }
-            catch
+            catch (Exception ex)
             {
+                Trace.TraceWarning($"[DeflateBundleService] LoadCoverBgra failed for {song.Id}: {ex.Message}");
                 return null;
             }
         }
@@ -564,8 +650,9 @@ public static class DeflateBundleService
                     return (audio, ext);
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                Trace.TraceWarning($"[DeflateBundleService] ExtractAudioBytes failed for {song.Id}: {ex.Message}");
                 return null;
             }
         }
@@ -577,6 +664,19 @@ public static class DeflateBundleService
     /// 정상 게임 데이터는 수십 MB 안쪽이고, 8K RGBA 텍스처(256MB)도 들어간다.
     /// </summary>
     public const long MaxResourceBytes = 512L * 1024 * 1024;
+
+    private const int MaxCoverDimension = 16384;
+    private const long MaxCoverBytes = 128L * 1024 * 1024;
+
+    public static bool IsValidCoverDimensions(int width, int height, long bgraLength)
+    {
+        if (width <= 0 || height <= 0 || width > MaxCoverDimension || height > MaxCoverDimension)
+            return false;
+        long required = (long)width * height * 4;
+        if (required > MaxCoverBytes || required > int.MaxValue)
+            return false;
+        return bgraLength < 0 || bgraLength >= required;
+    }
 
     /// <summary>
     /// 번들 안 리소스 조각(디렉터리 엔트리 기준 offset/size)이 엔트리와 스트림 범위 안에 있고
@@ -615,14 +715,15 @@ public static class DeflateBundleService
                 foreach (var dir in bunInst.file.BlockAndDirInfo.DirectoryInfos)
                 {
                     if (dir.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase) ||
-                        dir.Name.EndsWith(fileName, StringComparison.OrdinalIgnoreCase))
+                        Path.GetFileName(dir.Name).Equals(fileName, StringComparison.OrdinalIgnoreCase))
                     {
                         var reader = bunInst.file.DataReader;
                         long streamLength = reader.BaseStream.CanSeek ? reader.BaseStream.Length : -1;
                         if (!IsValidResourceSlice(dir.Offset, dir.DecompressedSize, offset, size, streamLength))
                             return null;
                         reader.Position = dir.Offset + offset;
-                        return reader.ReadBytes((int)size);
+                        byte[] bytes = reader.ReadBytes((int)size);
+                        return bytes.Length == (int)size ? bytes : null;
                     }
                 }
             }
@@ -662,8 +763,16 @@ public static class DeflateBundleService
                 {
                     var tbf = am.GetBaseField(afile, tInfo);
                     var evArr = tbf["mEventList"]["Array"];
-                    var spans = evArr.Children.Select(e => e["mEndSample"].AsInt - e["mStartSample"].AsInt).ToList();
-                    Console.WriteLine($"  hihat_1 count={spans.Count}, minSpan={spans.Min()}, maxSpan={spans.Max()}, distinctSpans={string.Join(", ", spans.GroupBy(x => x).OrderByDescending(g => g.Count()).Take(10).Select(g => $"{g.Key}({g.Count()}개)"))}");
+                    var spans = evArr.IsDummy
+                        ? []
+                        : evArr.Children
+                            .Where(e => !e["mStartSample"].IsDummy && !e["mEndSample"].IsDummy)
+                            .Select(e => (long)e["mEndSample"].AsInt - e["mStartSample"].AsInt)
+                            .ToList();
+                    if (spans.Count == 0)
+                        Console.WriteLine("  hihat_1 count=0");
+                    else
+                        Console.WriteLine($"  hihat_1 count={spans.Count}, minSpan={spans.Min()}, maxSpan={spans.Max()}, distinctSpans={string.Join(", ", spans.GroupBy(x => x).OrderByDescending(g => g.Count()).Take(10).Select(g => $"{g.Key}({g.Count()}개)"))}");
                 }
             }
         }

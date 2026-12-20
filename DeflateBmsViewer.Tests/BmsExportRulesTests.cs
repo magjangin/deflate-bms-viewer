@@ -108,6 +108,43 @@ public sealed class BmsExportRulesTests
         Assert.Equal("Hard (2).bms", FileNameSanitizer.MakeUniqueFileName("Hard", ".bms", used));
     }
 
+    [Fact]
+    public void EventGrid_RejectsNonFiniteOrExcessiveBeats()
+    {
+        var grid = new BmsEventGrid();
+        Assert.False(grid.PlaceTap(double.NaN, "16", "01"));
+        Assert.False(grid.PlaceTap(double.PositiveInfinity, "16", "01"));
+        Assert.False(grid.PlaceTap(2_000_000.0, "16", "01"));
+        Assert.Equal(3, grid.MergedCount);
+    }
+
+    [Fact]
+    public void Export_SanitizesTitleNewlinesAndSkipsInvalidBpmChanges()
+    {
+        var chart = new ParsedChart(
+            SongId: "074",
+            ChartName: "Hard\r\n#BPM 999",
+            SampleRate: 44100,
+            InitialBpm: double.NaN,
+            DurationSec: 1.0,
+            LaneNames: ["hihat_1"],
+            Notes: [Tap(0.0, 0.0, "hihat_1")],
+            BpmEvents:
+            [
+                new BpmEvent(0.0, 0.0, 120.0, 0, 22050.0),
+                new BpmEvent(0.5, 0.25, double.NaN, 22050, 22050.0),
+                new BpmEvent(1.0, 0.5, -60.0, 44100, 22050.0),
+                new BpmEvent(1.5, 0.75, 150.0, 66150, 17640.0),
+            ],
+            RawPreviewText: "raw");
+
+        var result = BmsExporter.Export(chart, "Line1\nLine2");
+        Assert.Contains("#TITLE Line1 Line2 [Hard  #BPM 999]", result.Text);
+        Assert.Contains("#BPM 120" + Environment.NewLine, result.Text);
+        Assert.Contains("#BPM01 150" + Environment.NewLine, result.Text);
+        Assert.DoesNotContain("#BPM02", result.Text);
+    }
+
     private static ParsedNote Tap(double sec, double beat, string lane) =>
         new(sec, sec, beat, beat, (int)(sec * 44100), (int)(sec * 44100), lane);
 

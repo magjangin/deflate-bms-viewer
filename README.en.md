@@ -7,7 +7,7 @@
 A standalone bundle BMS viewer & exporter for **DEFLATE (`dizzylab.castor`)**.
 
 ## Features
-- Scans and extracts Koreography charts (`ez`/`nm`/`hd`), audio (`.ogg`) and cover art (`.jpg`/`.png`) for 119 songs directly from `DEFLATE_Data\StreamingAssets\aa\StandaloneWindows64\defaultlocalgroup_assets_all_*.bundle`, without running the game
+- Scans and extracts Koreography charts (`ez`/`nm`/`hd`), audio (`.ogg`) and cover art (`.jpg`/`.png`) for 119 songs directly from `DEFLATE_Data\StreamingAssets\aa\StandaloneWindows64\defaultlocalgroup_assets__track_*.bundle` (with fallback to legacy `defaultlocalgroup_assets_all_*.bundle`), without running the game
 - Parses `Koreography` / `KoreographyTrackBase` (`hihat_1~4`, `kick_left/right`, `snare_left/right`, `drop`) and restores the BPM from the `beat` track
 - Converts to `.bms` in the `#BMSEDITER_PROFILE deflate` format (channels `16, 11, 12, 13, 14`, `#WAV01~09` short notes, `#WAV0A~0P` hold pairs)
 - Whole-folder export: `.bms` for every difficulty + `music.ogg` (lossless conversion with Fmod5Sharp) + `cover.png`
@@ -33,5 +33,6 @@ A standalone bundle BMS viewer & exporter for **DEFLATE (`dizzylab.castor`)**.
 ## Build & Run
 ```powershell
 dotnet build DeflateBmsViewer.csproj -c Release
+dotnet test DeflateBmsViewer.Tests/DeflateBmsViewer.Tests.csproj -c Release
 dotnet run --project DeflateBmsViewer.csproj -c Release
 ```

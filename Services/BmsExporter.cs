@@ -21,7 +21,7 @@ public static class BmsExporter
 
     public static BmsExportResult Export(ParsedChart chart, string? titleOverride = null)
     {
-        double initialBpm = double.IsFinite(chart.InitialBpm) && chart.InitialBpm > 0 ? chart.InitialBpm : 120.0;
+        double initialBpm = NormalizeBpm(chart.InitialBpm);
         string safeTitle = (titleOverride ?? chart.SongId).Replace("\r", " ").Replace("\n", " ");
         string safeChartName = chart.ChartName.Replace("\r", " ").Replace("\n", " ");
 
@@ -177,9 +177,20 @@ public static class BmsExporter
             return null;
         }
 
-        double initialBpm = double.IsFinite(chart.InitialBpm) && chart.InitialBpm > 0 ? chart.InitialBpm : 120.0;
-        double chartSec = ChartSecondsAt(Math.Round(initialBpm, 3), emittedBpmChanges, anchorBeat + beatShift, beatShift);
+        if (!double.IsFinite(anchorBeat) || !double.IsFinite(anchorTimeSec))
+            return null;
+
+        double initialBpm = NormalizeBpm(chart.InitialBpm);
+        double chartSec = ChartSecondsAt(initialBpm, emittedBpmChanges, anchorBeat + beatShift, beatShift);
         return (chartSec - anchorTimeSec) * 1000.0;
+    }
+
+    private static double NormalizeBpm(double bpm)
+    {
+        if (!double.IsFinite(bpm) || bpm <= 0)
+            return 120.0;
+        double rounded = Math.Round(bpm, 3);
+        return rounded > 0 ? rounded : 120.0;
     }
 
     /// <summary>#BPM과 마디(1.0 = 4/4 한 마디) 위치에 놓인 BPM 변경만으로 계산한 차트 시각(초).</summary>

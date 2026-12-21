@@ -23,6 +23,7 @@ public partial class MainWindow : Window
     private string _currentBms = string.Empty;
     private string _currentWarning = string.Empty;
     // 늦게 끝난 이전 로드 결과가 현재 선택을 덮어쓰지 않도록 요청 세대 번호로 구분
+    private int _scanGeneration;
     private int _songLoadGeneration;
     private int _chartLoadGeneration;
     private bool _exportBusy;
@@ -32,6 +33,9 @@ public partial class MainWindow : Window
         InitializeComponent();
         Closed += (_, _) =>
         {
+            _scanGeneration++;
+            _songLoadGeneration++;
+            _chartLoadGeneration++;
             CoverImage.Source = null;
             ReplaceCoverBitmap(null);
             DeflateBundleService.UnloadSession();
@@ -46,6 +50,7 @@ public partial class MainWindow : Window
     {
         string root = PathBox.Text ?? string.Empty;
         StatusText.Text = "번들 인덱싱 중...";
+        int scanGeneration = ++_scanGeneration;
         _songLoadGeneration++;
         _chartLoadGeneration++;
         SongList.ItemsSource = null;
@@ -67,13 +72,15 @@ public partial class MainWindow : Window
         try
         {
             var songs = await Task.Run(() => DeflateBundleService.ScanSongs(root));
+            if (scanGeneration != _scanGeneration) return; // 그 사이 새 스캔이 시작되었거나 창이 닫힘
             _allSongs = songs.ToList();
             ApplyFilter();
             StatusText.Text = $"{_allSongs.Count}곡 발견";
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"스캔 실패: {ex.Message}";
+            if (scanGeneration == _scanGeneration)
+                StatusText.Text = $"스캔 실패: {ex.Message}";
         }
     }
 
@@ -124,25 +131,35 @@ public partial class MainWindow : Window
                     new Vector(96, 96),
                     PixelFormat.Bgra8888,
                     AlphaFormat.Unpremul);
-                using (var fb = wb.Lock())
+                bool assigned = false;
+                try
                 {
-                    int srcStride = c.Width * 4;
-                    if (fb.RowBytes == srcStride)
+                    using (var fb = wb.Lock())
                     {
-                        Marshal.Copy(c.Bgra, 0, fb.Address, Math.Min(c.Bgra.Length, srcStride * c.Height));
-                    }
-                    else
-                    {
-                        int copyLen = Math.Min(srcStride, fb.RowBytes);
-                        for (int y = 0; y < c.Height; y++)
+                        int srcStride = c.Width * 4;
+                        if (fb.RowBytes == srcStride)
                         {
-                            int srcOffset = y * srcStride;
-                            if (srcOffset + copyLen > c.Bgra.Length) break;
-                            Marshal.Copy(c.Bgra, srcOffset, fb.Address + y * fb.RowBytes, copyLen);
+                            Marshal.Copy(c.Bgra, 0, fb.Address, Math.Min(c.Bgra.Length, srcStride * c.Height));
+                        }
+                        else
+                        {
+                            int copyLen = Math.Min(srcStride, fb.RowBytes);
+                            for (int y = 0; y < c.Height; y++)
+                            {
+                                int srcOffset = y * srcStride;
+                                if (srcOffset + copyLen > c.Bgra.Length) break;
+                                Marshal.Copy(c.Bgra, srcOffset, fb.Address + y * fb.RowBytes, copyLen);
+                            }
                         }
                     }
+                    ReplaceCoverBitmap(wb);
+                    assigned = true;
                 }
-                ReplaceCoverBitmap(wb);
+                finally
+                {
+                    if (!assigned)
+                        wb.Dispose();
+                }
                 CoverImage.Source = wb;
                 NoCoverText.IsVisible = false;
             }
@@ -285,7 +302,8 @@ public partial class MainWindow : Window
                 var audio = DeflateBundleService.ExtractAudioBytes(song);
                 if (audio is { } a)
                 {
-                    File.WriteAllBytes(Path.Combine(outDir, $"music.{a.Ext}"), a.Bytes);
+                    string safeExt = FileNameSanitizer.Sanitize(a.Ext.TrimStart('.'), "ogg");
+                    File.WriteAllBytes(Path.Combine(outDir, $"music.{safeExt}"), a.Bytes);
                     audioSaved = true;
                 }
 

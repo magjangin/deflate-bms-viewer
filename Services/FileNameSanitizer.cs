@@ -24,7 +24,7 @@ public static class FileNameSanitizer
     {
         var sb = new StringBuilder(name?.Length ?? 0);
         foreach (char c in name ?? string.Empty)
-            sb.Append(c < 32 || c is '<' or '>' or ':' or '"' or '/' or '\\' or '|' or '?' or '*' ? '_' : c);
+            sb.Append(char.IsControl(c) || c is '<' or '>' or ':' or '"' or '/' or '\\' or '|' or '?' or '*' ? '_' : c);
 
         string result = sb.ToString().Trim();
         if (result.Length > MaxLength)

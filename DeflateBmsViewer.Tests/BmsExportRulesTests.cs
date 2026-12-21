@@ -145,6 +145,36 @@ public sealed class BmsExportRulesTests
         Assert.DoesNotContain("#BPM02", result.Text);
     }
 
+    [Fact]
+    public void Export_NormalizesTinyInitialBpmAndNonFiniteOffsetAnchor()
+    {
+        var chart = new ParsedChart(
+            SongId: "074",
+            ChartName: "Hard",
+            SampleRate: 44100,
+            InitialBpm: 0.0001,
+            DurationSec: 1.0,
+            LaneNames: ["hihat_1"],
+            Notes: [Tap(0.0, 0.0, "hihat_1")],
+            BpmEvents: [new BpmEvent(double.NaN, 0.0, 0.0001, 0, 22050.0)],
+            RawPreviewText: "raw");
+
+        var result = BmsExporter.Export(chart);
+        Assert.Contains("#BPM 120" + Environment.NewLine, result.Text);
+        Assert.DoesNotContain("#BMSEDITER_OFFSET", result.Text);
+        Assert.True(double.IsFinite(result.OffsetMs));
+        Assert.Equal(0.0, result.OffsetMs);
+    }
+
+    [Theory]
+    [InlineData("bad\u007fname", "bad_name")]
+    [InlineData("CON.txt", "_CON.txt")]
+    [InlineData("COM1 .bms", "_COM1 .bms")]
+    public void Sanitize_HandlesDelAndReservedPrefixes(string input, string expected)
+    {
+        Assert.Equal(expected, FileNameSanitizer.Sanitize(input));
+    }
+
     private static ParsedNote Tap(double sec, double beat, string lane) =>
         new(sec, sec, beat, beat, (int)(sec * 44100), (int)(sec * 44100), lane);
 

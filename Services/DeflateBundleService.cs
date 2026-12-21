@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Text;
 using AssetsTools.NET;
@@ -117,12 +118,23 @@ public static class DeflateBundleService
         var candidates = FindCandidateBundles(gameRoot);
         if (candidates.Count == 0) return [];
 
+        Exception? lastError = null;
         foreach (var bundlePath in candidates)
         {
-            var songs = ScanSongsFromBundle(bundlePath);
-            if (songs.Count > 0)
-                return songs;
+            try
+            {
+                var songs = ScanSongsFromBundle(bundlePath);
+                if (songs.Count > 0)
+                    return songs;
+            }
+            catch (Exception ex)
+            {
+                lastError = ex;
+                Trace.TraceWarning($"[DeflateBundleService] ScanSongs failed for '{bundlePath}': {ex.Message}");
+            }
         }
+        if (lastError != null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(lastError).Throw();
         return [];
     }
 
@@ -481,7 +493,7 @@ public static class DeflateBundleService
                     else
                         break;
                 }
-                double deltaSamples = sample - active.StartSample;
+                double deltaSamples = (double)sample - active.StartSample;
                 return active.MeasureBeat + deltaSamples / (active.SamplesPerBeat * 4.0);
             }
 
@@ -604,15 +616,25 @@ public static class DeflateBundleService
                 int w = tex.m_Width;
                 int h = tex.m_Height;
                 int stride = w * 4;
-                int byteCount = stride * h;
-                byte[] flipped = new byte[byteCount];
-                for (int y = 0; y < h; y++)
+                // 전체 크기 버퍼를 이중 할당하지 않도록 행 단위 버퍼만 빌려 제자리에서 상하 반전한다
+                byte[] rowBuf = ArrayPool<byte>.Shared.Rent(stride);
+                try
                 {
-                    int srcOffset = (h - 1 - y) * stride;
-                    int dstOffset = y * stride;
-                    Buffer.BlockCopy(bgra, srcOffset, flipped, dstOffset, stride);
+                    int half = h / 2;
+                    for (int y = 0; y < half; y++)
+                    {
+                        int topOffset = y * stride;
+                        int bottomOffset = (h - 1 - y) * stride;
+                        Buffer.BlockCopy(bgra, topOffset, rowBuf, 0, stride);
+                        Buffer.BlockCopy(bgra, bottomOffset, bgra, topOffset, stride);
+                        Buffer.BlockCopy(rowBuf, 0, bgra, bottomOffset, stride);
+                    }
                 }
-                return (w, h, flipped);
+                finally
+                {
+                    ArrayPool<byte>.Shared.Return(rowBuf);
+                }
+                return (w, h, bgra);
             }
             catch (Exception ex)
             {

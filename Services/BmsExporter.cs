@@ -39,7 +39,9 @@ public static class BmsExporter
         var bpmIds = new Dictionary<double, string>();
         var emittedBpmChanges = new List<(double Beat, double Bpm)>();
         int droppedBpmChanges = 0;
-        foreach (var ev in chart.BpmEvents.Skip(1))
+        // 첫 구간 BPM이 #BPM과 같으면 헤더로 충분하다. 다르면(첫머리를 맞춘 곡) 0마디에도 적는다
+        bool headerCoversFirst = chart.BpmEvents.Count > 0 && Math.Round(chart.BpmEvents[0].Bpm, 3) == initialBpm;
+        foreach (var ev in chart.BpmEvents.Skip(headerCoversFirst ? 1 : 0))
         {
             if (!double.IsFinite(ev.Bpm) || ev.Bpm <= 0 || !double.IsFinite(ev.MeasureBeat))
                 continue;

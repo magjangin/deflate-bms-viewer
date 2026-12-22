@@ -21,7 +21,7 @@ A standalone bundle BMS viewer & exporter for **DEFLATE (`dizzylab.castor`)**.
 
 ## Known Limitations
 - In chained holds (end and next start at the same instant) the next start is written 1/768 measure late.
-- BPM recovered from the `beat` track is an estimate, so songs without tempo data may drift slightly from the beat grid.
+- For songs whose BPM is read from the `beat` track, measure 0 stays at audio 0 s and only the BPM of the opening measure is adjusted so that the first bar line falls on a measure line. The opening BPM can therefore differ from `#BPM`, and notes inside that opening measure may sit slightly off the beat lines (note timing is kept).
 - Simultaneous notes for which both the 1P and 2P channels are taken are merged with a warning.
 
 ## Tech Stack

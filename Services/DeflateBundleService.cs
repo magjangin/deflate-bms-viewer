@@ -425,8 +425,9 @@ public static class DeflateBundleService
                 return tbf;
             }
 
-            // 1-b. mTempoSections가 기본값(120 BPM 단일 섹션)인 경우 beat 트랙에서 실제 BPM 복원
-            if (bpmEvents.Count == 1 && Math.Abs(bpmEvents[0].Bpm - 120.0) < 0.01)
+            // 1-b. mTempoSections가 기본값(한 박 22050샘플, 44.1kHz에서 120 BPM)인 경우 beat 트랙에서 실제 BPM 복원
+            double mainBpm = bpmEvents[0].Bpm;
+            if (bpmEvents.Count == 1 && (Math.Abs(mainBpm - 120.0) < 0.01 || Math.Abs(bpmEvents[0].SamplesPerBeat - 22050.0) < 0.01))
             {
                 long beatPid = 0;
                 if (slot.SplitTrackPathIds.TryGetValue("beat", out var spBeat))
@@ -452,32 +453,14 @@ public static class DeflateBundleService
                     var beatArr = bbf?["mEventList"]["Array"];
                     if (beatArr != null && !beatArr.IsDummy && beatArr.Children.Count >= 4)
                     {
-                        var starts = beatArr.Children
+                        var lines = beatArr.Children
                             .Where(e => !e["mStartSample"].IsDummy)
-                            .Select(e => e["mStartSample"].AsInt)
-                            .OrderBy(x => x)
-                            .ToList();
-                        var deltas = new List<long>();
-                        for (int i = 1; i < starts.Count; i++)
+                            .Select(e => e["mStartSample"].AsInt);
+                        if (BeatLineTempo.Infer(lines, sampleRate) is { } inferred)
                         {
-                            long d = (long)starts[i] - starts[i - 1];
-                            if (d > sampleRate / 20) deltas.Add(d);
-                        }
-                        if (deltas.Count > 0)
-                        {
-                            deltas.Sort();
-                            double medianDelta = deltas[deltas.Count / 2];
-                            double inferredBpm = 60.0 * sampleRate / medianDelta;
-                            if (double.IsFinite(inferredBpm) && inferredBpm > 0)
-                            {
-                                // 4박(1마디) 단위 beat 트랙이면 4배, 반박(8분) 단위면 절반 보정
-                                while (inferredBpm < 65.0) inferredBpm *= 2.0;
-                                while (inferredBpm > 260.0) inferredBpm /= 2.0;
-                                double roundedBpm = Math.Round(inferredBpm, 2);
-                                double spb = 60.0 * sampleRate / roundedBpm;
-                                bpmEvents[0] = new BpmEvent(0, 0, roundedBpm, 0, spb);
-                                rawSb.AppendLine($"Inferred BPM from beat track: {roundedBpm:0.##} (medianDelta={medianDelta:0.#} samples)");
-                            }
+                            mainBpm = inferred.MainBpm;
+                            bpmEvents = inferred.Events;
+                            rawSb.AppendLine($"Inferred BPM from beat track: {mainBpm:0.###} ({bpmEvents.Count} sections)");
                         }
                     }
                 }
@@ -560,7 +543,7 @@ public static class DeflateBundleService
                 song.Id,
                 slot.Name,
                 sampleRate,
-                bpmEvents[0].Bpm,
+                mainBpm,
                 durationSec,
                 usedLanes.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToList(),
                 notes,

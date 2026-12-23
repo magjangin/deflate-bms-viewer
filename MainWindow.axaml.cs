@@ -31,6 +31,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        InitGuide();
         Closed += (_, _) =>
         {
             _scanGeneration++;

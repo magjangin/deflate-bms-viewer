@@ -12,6 +12,10 @@
 - 转换为 `#BMSEDITER_PROFILE deflate`（`16, 11, 12, 13, 14` 通道，`#WAV01~09` 单键，`#WAV0A~0P` 长按对）格式的 `.bms`
 - 整个文件夹导出：所有难度的 `.bms` + `music.ogg`（用 Fmod5Sharp 无损转换）+ `cover.png`
 
+## 使用提示
+- 用 **폴더 찾기…**（浏览）选择游戏文件夹，或直接把文件夹拖到窗口上。
+- 快捷键：`Ctrl+F` 搜索，`Ctrl+E` 整个文件夹导出，`Ctrl+S` 导出 `.bms`，`F5` 重新扫描
+
 ## BMS 输出规则
 - 通道和键音代码遵循上述 `#BMSEDITER_PROFILE` 格式。
 - 音频偏移: 第 0 小节为第一个 `mTempoSections` 区间的起始采样，更早的音符按整小节后移，并相应计入偏移。`#BMSEDITER_OFFSET <ms>` 以 `0.####` 格式写在 `#BMSEDITER_PROFILE` 正下方，为 0 时省略（编辑器规则: 谱面时间 = 音频时间 + ms/1000，限制 ±60000ms）。
@@ -26,7 +30,7 @@
 
 ## 技术栈
 - `.NET 10.0`
-- `Avalonia 12.2.1`
+- `Avalonia 12.2.2`
 - `AssetsTools.NET 3.0.2`
 - `Fmod5Sharp 3.0.1`
 

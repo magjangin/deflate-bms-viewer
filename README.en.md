@@ -12,6 +12,10 @@ A standalone bundle BMS viewer & exporter for **DEFLATE (`dizzylab.castor`)**.
 - Converts to `.bms` in the `#BMSEDITER_PROFILE deflate` format (channels `16, 11, 12, 13, 14`, `#WAV01~09` short notes, `#WAV0A~0P` hold pairs)
 - Whole-folder export: `.bms` for every difficulty + `music.ogg` (lossless conversion with Fmod5Sharp) + `cover.png`
 
+## Tips
+- Pick the game folder with **폴더 찾기…** (Browse) or drop it onto the window.
+- Shortcuts: `Ctrl+F` search, `Ctrl+E` extract to a folder, `Ctrl+S` export `.bms`, `F5` rescan
+
 ## BMS Output Rules
 - Channels and keysound codes follow the `#BMSEDITER_PROFILE` format above.
 - Audio offset: measure 0 is the start sample of the first `mTempoSections` entry; earlier notes are shifted by whole measures and the offset accounts for it. `#BMSEDITER_OFFSET <ms>` is written right below `#BMSEDITER_PROFILE` in `0.####` format and omitted when 0 (editor rule: chart time = audio time + ms/1000, limited to ±60000 ms).
@@ -26,7 +30,7 @@ A standalone bundle BMS viewer & exporter for **DEFLATE (`dizzylab.castor`)**.
 
 ## Tech Stack
 - `.NET 10.0`
-- `Avalonia 12.2.1`
+- `Avalonia 12.2.2`
 - `AssetsTools.NET 3.0.2`
 - `Fmod5Sharp 3.0.1`
 

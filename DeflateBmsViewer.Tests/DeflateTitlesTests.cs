@@ -7,14 +7,16 @@ public sealed class DeflateTitlesTests
 {
     private const string Guid = "58b4c972-83fc-47de-97b5-061cbb004311";
 
-    private static BehaviourBytes Track(string guid) => new BehaviourBytes()
-        .Text("").Text(guid).Text("").Text("dlep01").Text("Night Wander ").Text("n").Text("小野道ono")
-        .Text("앨범").Text("음반사").Text("채보").Text("그림").Pointer(3, 174).Int(0).Text("https://example.com/");
+    private static BehaviourBytes Track(string guid, int flag = 0, string mark = "") => new BehaviourBytes()
+        .Text("").Text(guid).Int(flag).Text("dlep01").Text("Night Wander ").Text("n").Text("小野道ono")
+        .Text("앨범").Text("음반사").Text("채보").Text("그림").Pointer(3, 174).Text(mark).Text("https://example.com/");
 
-    [Fact]
-    public void TryParse_ReadsTitleArtistLevelsAndJacket()
+    [Theory]
+    [InlineData(0, "")]
+    [InlineData(1, "FUN")]
+    public void TryParse_ReadsTitleArtistLevelsAndJacket(int flag, string mark)
     {
-        byte[] data = Track(Guid).Text("_track/005/ez/005_ez.asset").Int(3).Text("").Int(0).Text("_track/005/hd/005_hd.asset").Int(6).ToArray();
+        byte[] data = Track(Guid, flag, mark).Text("_track/005/ez/005_ez.asset").Int(3).Text("").Int(0).Text("_track/005/hd/005_hd.asset").Int(6).ToArray();
 
         Assert.Equal(new TrackInfo("005", "Night Wander", "小野道ono", "3 / 6", 3, 174), DeflateTitles.TryParse(data));
     }

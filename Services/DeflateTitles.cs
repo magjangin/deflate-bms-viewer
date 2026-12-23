@@ -59,7 +59,7 @@ public static partial class DeflateTitles
     }
 
     /// <summary>
-    /// 이름(비어 있음), 곡 고유 번호, 빈 칸, 앨범 번호, 제목, 정렬 글자, 아티스트, 앨범, 음반사, 채보, 그림, 자켓, 다른 그림,
+    /// 이름(비어 있음), 곡 고유 번호, 0 또는 1인 표시(119곡 중 49곡이 1), 앨범 번호, 제목, 정렬 글자, 아티스트, 앨범, 음반사, 채보, 그림, 자켓, 표시 글자(대개 비어 있음),
     /// 주소, 채보 경로와 난이도 3쌍 순서다. 곡 정보가 아니면 null.
     /// </summary>
     public static TrackInfo? TryParse(ReadOnlySpan<byte> data)
@@ -70,14 +70,14 @@ public static partial class DeflateTitles
             var r = new BehaviourReader(data);
             r.Text(); // m_Name
             r.Text(); // 고유 번호
-            r.Text();
+            r.Skip(4); // 표시. 글자로 읽으면 1인 곡에서 뒤가 모두 어긋난다.
             r.Text(); // 앨범 번호
             string title = r.Text().Trim();
             r.Text(); // 정렬 글자
             string artist = r.Text().Trim();
             for (int i = 0; i < 4; i++) r.Text(); // 앨범, 음반사, 채보, 그림
             var (jacketFile, jacketId) = r.Pointer();
-            r.Skip(4);
+            r.Text(); // 표시 글자. "FUN"이나 다른 곡의 고유 번호가 든 곡이 3곡 있다.
             r.Text(); // 주소
 
             string? trackId = null;

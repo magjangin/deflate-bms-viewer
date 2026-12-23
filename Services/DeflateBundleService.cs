@@ -586,7 +586,9 @@ public static class DeflateBundleService
 
                 if (texBf == null) return null;
                 var tex = TextureFile.ReadTextureFile(texBf);
-                if (!IsValidCoverDimensions(tex.m_Width, tex.m_Height, -1))
+                if (!IsValidCoverDimensions(tex.m_Width, tex.m_Height, -1) ||
+                    tex.m_StreamData.offset > long.MaxValue ||
+                    tex.m_StreamData.size > MaxResourceBytes)
                     return null;
 
                 byte[] rawTex = tex.FillPictureData(afile);
@@ -713,6 +715,8 @@ public static class DeflateBundleService
             return false;
         if (offset > dirSize || size > dirSize - offset)
             return false;
+        if (dirOffset > long.MaxValue - offset)
+            return false;
         if (streamLength >= 0)
         {
             if (dirOffset > streamLength || offset > streamLength - dirOffset)
@@ -734,6 +738,7 @@ public static class DeflateBundleService
             if (!string.IsNullOrEmpty(source) && size > 0)
             {
                 string fileName = Path.GetFileName(source);
+                if (string.IsNullOrEmpty(fileName)) return null;
                 foreach (var dir in bunInst.file.BlockAndDirInfo.DirectoryInfos)
                 {
                     if (dir.Name.Equals(fileName, StringComparison.OrdinalIgnoreCase) ||
@@ -752,7 +757,9 @@ public static class DeflateBundleService
         }
 
         var rawData = bf["m_AudioData"]["Array"];
-        return !rawData.IsDummy ? rawData.AsByteArray : null;
+        if (rawData.IsDummy) return null;
+        byte[]? audioData = rawData.AsByteArray;
+        return audioData != null && audioData.Length > 0 && audioData.Length <= MaxResourceBytes ? audioData : null;
     }
 
     public static void RunInspectCli(string gameRoot, string songId)

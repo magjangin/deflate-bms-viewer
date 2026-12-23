@@ -13,6 +13,9 @@ public static class BeatLineTempo
     /// <summary>줄이 모자라면 null. MainBpm은 가장 긴 구간의 BPM(화면·헤더 표시용)이다.</summary>
     public static (double MainBpm, List<BpmEvent> Events)? Infer(IEnumerable<int> lineSamples, int sampleRate)
     {
+        if (sampleRate <= 0)
+            return null;
+
         // 겹쳐 찍힌 줄은 하나로 본다. 1ms 안쪽에서 시작하면 0에서 시작한 것으로 본다.
         var lines = new List<int>();
         foreach (int s in lineSamples.Order())
@@ -23,9 +26,13 @@ public static class BeatLineTempo
         if (lines.Count < 4)
             return null;
 
-        var main = SplitRuns(lines, 0, sampleRate).MaxBy(r => r.Count)!;
+        var main = SplitRuns(lines, 0, sampleRate).MaxBy(r => r.Count);
+        if (main == null || !double.IsFinite(main.Interval) || main.Interval <= 0)
+            return null;
         double beatsPerLine = 1.0;
         double mainBpm = 60.0 * sampleRate / main.Interval;
+        if (!double.IsFinite(mainBpm) || mainBpm <= 0)
+            return null;
         while (mainBpm < 65.0) { mainBpm *= 2.0; beatsPerLine *= 2.0; }
         while (mainBpm > 260.0) { mainBpm /= 2.0; beatsPerLine /= 2.0; }
         mainBpm = Snap(mainBpm);
@@ -48,6 +55,8 @@ public static class BeatLineTempo
 
         foreach (var run in SplitRuns(lines, first, sampleRate))
         {
+            if (!double.IsFinite(run.Interval) || run.Interval <= 0)
+                continue;
             // 줄이 빠지거나(배수 간격) 1~2ms 흔들린 것은 템포 변화가 아니다. 노트는 원래 박자를 그대로 따른다
             double ratio = run.Interval / main.Interval;
             double step = ratio >= 1.0 ? Math.Round(ratio) : 1.0 / Math.Round(1.0 / ratio);

@@ -5,6 +5,7 @@
 **DEFLATE (`dizzylab.castor`)** 전용 독립 번들 BMS 뷰어 & 추출기입니다.
 
 ## 주요 기능
+- 곡 목록: 게임 화면처럼 맨 왼쪽에 자켓이 보이고 곡 제목·아티스트·난이도로 보여 주며, 제목·아티스트·ID로 검색됩니다.
 - `DEFLATE_Data\StreamingAssets\aa\StandaloneWindows64\defaultlocalgroup_assets__track_*.bundle` (구형 `defaultlocalgroup_assets_all_*.bundle` 폴백 지원)에서 119곡의 Koreography 채보(`ez`/`nm`/`hd`), 오디오(`.ogg`), 커버 이미지(`.jpg`/`.png`)를 게임 실행 없이 직접 스캔·추출
 - `Koreography` / `KoreographyTrackBase` (`hihat_1~4`, `kick_left/right`, `snare_left/right`, `drop`) 파싱 및 `beat` 트랙 기반 BPM 복원
 - `#BMSEDITER_PROFILE deflate` (`16, 11, 12, 13, 14` 채널, `#WAV01~09` 단노트, `#WAV0A~0P` 홀드 쌍) 규격 `.bms` 변환

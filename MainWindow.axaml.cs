@@ -6,6 +6,7 @@ using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
+using Hwa.Jackets;
 using DeflateBmsViewer.Models;
 using DeflateBmsViewer.Services;
 
@@ -31,6 +32,8 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        var jackets = new JacketLoader("deflate"); // 곡 목록의 자켓을 읽는다.
+        Closed += (_, _) => jackets.Dispose();
         InitGuide();
         Closed += (_, _) =>
         {
@@ -94,8 +97,14 @@ public partial class MainWindow : Window
             ? _allSongs
             : _allSongs.Where(s =>
                 s.Id.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                s.Title.Contains(q, StringComparison.OrdinalIgnoreCase)).ToList();
-        SongList.ItemsSource = _filteredSongs.Select(s => $"{s.Id} - {s.Title}").ToList();
+                s.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
+                s.GameTitle?.Contains(q, StringComparison.OrdinalIgnoreCase) == true ||
+                s.Artist?.Contains(q, StringComparison.OrdinalIgnoreCase) == true).ToList();
+        SongList.ItemsSource = _filteredSongs.Select(s => new SongRow(
+            s.ListTitle,
+            s.Artist,
+            (string.IsNullOrWhiteSpace(s.Level) ? $"채보 {s.Charts.Count}개" : $"Lv {s.Level}") + $"  ·  {s.Id}",
+            s.Jacket)).ToList();
     }
 
     private async void OnSongSelected(object? sender, SelectionChangedEventArgs e)
@@ -114,7 +123,9 @@ public partial class MainWindow : Window
         UpdateExportButtons();
         CoverImage.Source = null;
         ReplaceCoverBitmap(null);
-        SongTitleText.Text = $"{song.Id} - {song.Title}";
+        SongTitleText.Text = string.IsNullOrWhiteSpace(song.Artist)
+            ? $"{song.Id} - {song.ListTitle}"
+            : $"{song.Id} - {song.ListTitle} - {song.Artist}";
         ChartInfoText.Text = "차트를 불러오는 중...";
         BmsPreviewBox.Text = string.Empty;
         RawPreviewBox.Text = string.Empty;

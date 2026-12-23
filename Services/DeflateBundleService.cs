@@ -6,6 +6,7 @@ using AssetsTools.NET.Extra;
 using AssetsTools.NET.Texture;
 using DeflateBmsViewer.Models;
 using Fmod5Sharp;
+using Hwa.Jackets;
 
 namespace DeflateBmsViewer.Services;
 
@@ -123,7 +124,7 @@ public static class DeflateBundleService
         {
             try
             {
-                var songs = ScanSongsFromBundle(bundlePath);
+                var songs = DeflateTitles.Apply(ScanSongsFromBundle(bundlePath), gameRoot);
                 if (songs.Count > 0)
                     return songs;
             }
@@ -554,7 +555,7 @@ public static class DeflateBundleService
 
     public static (int Width, int Height, byte[] Bgra)? LoadCoverBgra(SongEntry song)
     {
-        if (song.CoverPathId == null) return null;
+        if (song.CoverPathId == null) return LoadGameJacket(song);
 
         lock (SessionLock)
         {
@@ -624,6 +625,22 @@ public static class DeflateBundleService
                 Trace.TraceWarning($"[DeflateBundleService] LoadCoverBgra failed for {song.Id}: {ex.Message}");
                 return null;
             }
+        }
+    }
+
+    /// <summary>채보 번들에 커버가 없는 곡은 게임이 화면에 쓰는 자켓을 커버로 쓴다.</summary>
+    private static (int Width, int Height, byte[] Bgra)? LoadGameJacket(SongEntry song)
+    {
+        if (song.Jacket == null) return null;
+        try
+        {
+            using var file = new UnityAssetFile(song.Jacket.File);
+            return file.Read(song.Jacket.Asset) is { } p ? (p.Width, p.Height, p.Bgra) : null;
+        }
+        catch (Exception ex)
+        {
+            Trace.TraceWarning($"[DeflateBundleService] 게임 자켓을 읽지 못했습니다 ({song.Id}): {ex.Message}");
+            return null;
         }
     }
 

@@ -1,3 +1,5 @@
+using Hwa.Jackets;
+
 namespace DeflateBmsViewer.Models;
 
 public sealed record SongEntry(
@@ -12,6 +14,15 @@ public sealed record SongEntry(
 )
 {
     public string DisplayName => $"{Id} - {Title} ({Charts.Count}개 차트)";
+
+    /// <summary>게임의 곡 표에 있는 제목·아티스트·난이도. 표에 없으면 null이고 <see cref="Title"/>(음원 파일 이름)을 대신 보여 준다. BMS에는 쓰지 않는다.</summary>
+    public string? GameTitle { get; init; }
+    public string? Artist { get; init; }
+    public string? Level { get; init; }
+    /// <summary>자켓. 채보 번들에 커버가 없는 곡도 게임 화면용 자켓은 있다.</summary>
+    public JacketRef? Jacket { get; init; }
+
+    public string ListTitle => string.IsNullOrWhiteSpace(GameTitle) ? Title : GameTitle;
 }
 
 public sealed record ChartSlot(

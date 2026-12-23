@@ -7,6 +7,7 @@
 **DEFLATE (`dizzylab.castor`)** 専用のスタンドアロン・バンドル BMS ビューア & エクスポーターです。
 
 ## 主な機能
+- 曲リスト：ゲーム画面のように左端にジャケットを表示し、曲名・アーティスト・難易度も並びます。曲名・アーティスト・IDで検索できます。
 - `DEFLATE_Data\StreamingAssets\aa\StandaloneWindows64\defaultlocalgroup_assets__track_*.bundle`（旧型 `defaultlocalgroup_assets_all_*.bundle` フォールバック対応）から 119 曲の Koreography 譜面（`ez`/`nm`/`hd`）、オーディオ（`.ogg`）、カバー画像（`.jpg`/`.png`）を、ゲームを起動せずに直接スキャン・抽出
 - `Koreography` / `KoreographyTrackBase`（`hihat_1~4`、`kick_left/right`、`snare_left/right`、`drop`）の解析と、`beat` トラックに基づく BPM 復元
 - `#BMSEDITER_PROFILE deflate`（`16, 11, 12, 13, 14` チャンネル、`#WAV01~09` 単ノーツ、`#WAV0A~0P` ホールドのペア）形式の `.bms` へ変換

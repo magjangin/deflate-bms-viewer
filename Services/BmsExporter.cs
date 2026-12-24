@@ -85,7 +85,7 @@ public static class BmsExporter
         {
             if (Math.Abs(off) > EditorOffsetLimitMs)
             {
-                warnings.Add($"오디오 오프셋 {off:0.#}ms가 에디터 한계(±60000ms)를 넘어 잘렸습니다");
+                warnings.Add($"오디오 오프셋 {off.ToString("0.#", CultureInfo.InvariantCulture)}ms가 에디터 한계(±60000ms)를 넘어 잘렸습니다");
                 off = Math.Clamp(off, -EditorOffsetLimitMs, EditorOffsetLimitMs);
             }
             string offText = off.ToString("0.####", CultureInfo.InvariantCulture);
@@ -198,11 +198,13 @@ public static class BmsExporter
     /// <summary>#BPM과 마디(1.0 = 4/4 한 마디) 위치에 놓인 BPM 변경만으로 계산한 차트 시각(초).</summary>
     public static double ChartSecondsAt(double initialBpm, IReadOnlyList<(double Beat, double Bpm)> bpmChanges, double beat, double beatShift = 0.0)
     {
+        if (!double.IsFinite(beat)) return 0.0;
         double sec = 0.0;
         double curBeat = 0.0;
         double bpm = double.IsFinite(initialBpm) && initialBpm > 0 ? initialBpm : 120.0;
         foreach (var (changeBeat, changeBpm) in bpmChanges.OrderBy(c => c.Beat))
         {
+            if (!double.IsFinite(changeBeat)) continue;
             double b = Math.Max(0, changeBeat + beatShift);
             if (b >= beat) break;
             sec += (b - curBeat) * 240.0 / bpm;

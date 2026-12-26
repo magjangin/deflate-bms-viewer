@@ -54,6 +54,7 @@ public partial class MainWindow : Window
 
     private async Task ScanAsync()
     {
+        if (_closed) return;
         string root = PathBox.Text ?? string.Empty;
         StatusText.Text = "번들 인덱싱 중...";
         int scanGeneration = ++_scanGeneration;

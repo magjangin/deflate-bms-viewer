@@ -16,3 +16,12 @@ obj/
 Thumbs.db
 .DS_Store
 publish/
+
+# Secrets / Signing keys
+.env
+.env.*
+*.pfx
+*.p12
+*.snk
+*.key
+*.pem

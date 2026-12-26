@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 
 namespace DeflateBmsViewer.Services;
@@ -81,7 +82,7 @@ public sealed class BmsEventGrid
         foreach (var ((measure, channel), arr) in lines)
         {
             int step = GcdAll(arr);
-            sb.Append($"#{measure:D3}{channel}:");
+            sb.Append(CultureInfo.InvariantCulture, $"#{measure:D3}{channel}:");
             for (int i = 0; i < FineTicks; i += step)
                 sb.Append(arr[i]);
             sb.AppendLine();

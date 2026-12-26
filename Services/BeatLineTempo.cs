@@ -50,7 +50,10 @@ public static class BeatLineTempo
                 return null;
             measure = Math.Max(1.0, Math.Round(lines[first] / measureSamples));
             double leadSpb = lines[first] / (measure * 4.0);
-            events.Add(new BpmEvent(0, 0, 60.0 * sampleRate / leadSpb, 0, leadSpb));
+            double leadBpm = 60.0 * sampleRate / leadSpb;
+            if (!double.IsFinite(leadSpb) || leadSpb <= 0 || !double.IsFinite(leadBpm) || leadBpm <= 0)
+                return null;
+            events.Add(new BpmEvent(0, 0, leadBpm, 0, leadSpb));
         }
 
         foreach (var run in SplitRuns(lines, first, sampleRate))
@@ -63,6 +66,8 @@ public static class BeatLineTempo
             bool sameTempo = Math.Abs(run.Interval - step * main.Interval) * run.Count <= sampleRate / 500.0;
             double beats = sameTempo ? beatsPerLine * step : beatsPerLine;
             double bpm = sameTempo ? mainBpm : Snap(60.0 * sampleRate * beats / run.Interval);
+            if (!double.IsFinite(bpm) || bpm <= 0)
+                continue;
             if (events.Count == 0 || events[^1].Bpm != bpm)
                 events.Add(new BpmEvent(run.StartSample / (double)sampleRate, measure, bpm, run.StartSample, 60.0 * sampleRate / bpm));
             measure += beats * run.Count / 4.0;
@@ -94,6 +99,7 @@ public static class BeatLineTempo
     /// <summary>줄 위치가 정수 샘플(일부 곡은 1ms)로 잘려 생긴 오차를 지운다. 게임 곡은 모두 정수 또는 .5 BPM이다.</summary>
     private static double Snap(double bpm)
     {
+        if (!double.IsFinite(bpm) || bpm <= 0) return bpm;
         double snapped = Math.Round(bpm * 2.0) / 2.0;
         return Math.Abs(snapped / bpm - 1.0) < 5e-5 ? snapped : bpm;
     }

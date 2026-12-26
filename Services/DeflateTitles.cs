@@ -15,9 +15,11 @@ public static partial class DeflateTitles
 {
     public static IReadOnlyList<SongEntry> Apply(IReadOnlyList<SongEntry> songs, string gameRoot)
     {
-        string? path = Directory.EnumerateDirectories(gameRoot, "*_Data")
-            .Select(d => Path.Combine(d, "data.unity3d"))
-            .FirstOrDefault(File.Exists);
+        string? path = Directory.Exists(gameRoot)
+            ? Directory.EnumerateDirectories(gameRoot, "*_Data")
+                .Select(d => Path.Combine(d, "data.unity3d"))
+                .FirstOrDefault(File.Exists)
+            : null;
         var tracks = path != null ? Load(path, songs.Count) : new Dictionary<string, (TrackInfo, string?)>();
         return songs.Select(song =>
         {
@@ -100,6 +102,6 @@ public static partial class DeflateTitles
         }
     }
 
-    [GeneratedRegex("^_track/([^/]+)/")]
+    [GeneratedRegex("^_track/([^/]+)/", RegexOptions.CultureInvariant)]
     private static partial Regex ChartPath();
 }

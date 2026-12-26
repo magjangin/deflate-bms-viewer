@@ -169,6 +169,8 @@ public sealed class BmsExportRulesTests
     [Theory]
     [InlineData("bad\u007fname", "bad_name")]
     [InlineData("CON.txt", "_CON.txt")]
+    [InlineData("CONIN$", "_CONIN$")]
+    [InlineData("conout$.bms", "_conout$.bms")]
     [InlineData("COM1 .bms", "_COM1 .bms")]
     public void Sanitize_HandlesDelAndReservedPrefixes(string input, string expected)
     {

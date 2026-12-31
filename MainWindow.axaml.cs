@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input.Platform;
@@ -6,6 +7,7 @@ using Avalonia.Interactivity;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using Hwa.Jackets;
 using DeflateBmsViewer.Models;
 using DeflateBmsViewer.Services;
@@ -29,16 +31,24 @@ public partial class MainWindow : Window
     private int _chartLoadGeneration;
     private bool _exportBusy;
     private bool _closed;
+    private readonly DispatcherTimer _searchTimer;
 
     public MainWindow()
     {
         InitializeComponent();
+        _searchTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+        _searchTimer.Tick += (_, _) =>
+        {
+            _searchTimer.Stop();
+            if (!_closed) ApplyFilter();
+        };
         var jackets = new JacketLoader("deflate"); // 곡 목록의 자켓을 읽는다.
         Closed += (_, _) => jackets.Dispose();
         InitGuide();
         Closed += (_, _) =>
         {
             _closed = true;
+            _searchTimer.Stop();
             _scanGeneration++;
             _songLoadGeneration++;
             _chartLoadGeneration++;
@@ -55,6 +65,7 @@ public partial class MainWindow : Window
     private async Task ScanAsync()
     {
         if (_closed) return;
+        _searchTimer.Stop();
         string root = PathBox.Text ?? string.Empty;
         StatusText.Text = "번들 인덱싱 중...";
         int scanGeneration = ++_scanGeneration;
@@ -91,24 +102,43 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnSearchChanged(object? sender, TextChangedEventArgs e) => ApplyFilter();
+    private void OnSearchChanged(object? sender, TextChangedEventArgs e)
+    {
+        if (_closed) return;
+        if (string.IsNullOrWhiteSpace(SearchBox.Text))
+        {
+            _searchTimer.Stop();
+            ApplyFilter();
+        }
+        else
+        {
+            _searchTimer.Stop();
+            _searchTimer.Start();
+        }
+    }
 
     private void ApplyFilter()
     {
-        string q = (SearchBox.Text ?? string.Empty).Trim();
+        string q = NormalizeNfc((SearchBox.Text ?? string.Empty).Trim());
         _filteredSongs = string.IsNullOrEmpty(q)
             ? _allSongs
             : _allSongs.Where(s =>
-                s.Id.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                s.Title.Contains(q, StringComparison.OrdinalIgnoreCase) ||
-                s.GameTitle?.Contains(q, StringComparison.OrdinalIgnoreCase) == true ||
-                s.Artist?.Contains(q, StringComparison.OrdinalIgnoreCase) == true).ToList();
+                ContainsQuery(s.Id, q) ||
+                ContainsQuery(s.Title, q) ||
+                ContainsQuery(s.GameTitle, q) ||
+                ContainsQuery(s.Artist, q)).ToList();
         SongList.ItemsSource = _filteredSongs.Select(s => new SongRow(
             s.ListTitle,
             s.Artist,
             (string.IsNullOrWhiteSpace(s.Level) ? $"채보 {s.Charts.Count}개" : $"Lv {s.Level}") + $"  ·  {s.Id}",
             s.Jacket)).ToList();
     }
+
+    private static string NormalizeNfc(string value) =>
+        value.IsNormalized(NormalizationForm.FormC) ? value : value.Normalize(NormalizationForm.FormC);
+
+    private static bool ContainsQuery(string? text, string normalizedQuery) =>
+        !string.IsNullOrEmpty(text) && NormalizeNfc(text).Contains(normalizedQuery, StringComparison.OrdinalIgnoreCase);
 
     private async void OnSongSelected(object? sender, SelectionChangedEventArgs e)
     {
@@ -344,8 +374,10 @@ public partial class MainWindow : Window
 
             if (coverBmp != null && !_closed)
             {
-                await using var fs = File.Create(Path.Combine(outDir, "cover.png"));
-                coverBmp.Save(fs, new PngBitmapEncoderOptions());
+                using var ms = new MemoryStream();
+                coverBmp.Save(ms, new PngBitmapEncoderOptions());
+                var pngBytes = ms.ToArray();
+                await Task.Run(() => File.WriteAllBytes(Path.Combine(outDir, "cover.png"), pngBytes));
             }
 
             if (!_closed)

@@ -11,6 +11,8 @@ namespace DeflateBmsViewer;
 /// </summary>
 public partial class MainWindow
 {
+    private bool _browseBusy;
+
     private void InitGuide()
     {
         SongList.PropertyChanged += (_, e) =>
@@ -37,7 +39,7 @@ public partial class MainWindow
             e.DragEffects = DroppedFolder(e) is null ? DragDropEffects.None : DragDropEffects.Copy);
         AddHandler(DragDrop.DropEvent, (_, e) =>
         {
-            if (DroppedFolder(e) is { } folder) ScanFolder(folder);
+            if (!_closed && DroppedFolder(e) is { } folder) ScanFolder(folder);
         });
 
         UpdateListGuide();
@@ -78,6 +80,8 @@ public partial class MainWindow
 
     private async void OnBrowseClicked(object? sender, RoutedEventArgs e)
     {
+        if (_browseBusy || _closed) return;
+        _browseBusy = true;
         try
         {
             var picked = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
@@ -85,11 +89,16 @@ public partial class MainWindow
                 Title = "게임이 설치된 폴더 선택",
                 AllowMultiple = false,
             });
-            if (picked.FirstOrDefault()?.TryGetLocalPath() is { } folder) ScanFolder(folder);
+            if (!_closed && picked.FirstOrDefault()?.TryGetLocalPath() is { } folder) ScanFolder(folder);
         }
         catch (Exception ex)
         {
-            StatusText.Text = $"폴더 선택 실패: {ex.Message}";
+            if (!_closed)
+                StatusText.Text = $"폴더 선택 실패: {ex.Message}";
+        }
+        finally
+        {
+            _browseBusy = false;
         }
     }
 

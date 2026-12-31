@@ -102,6 +102,11 @@ public sealed class JacketLoader : IDisposable
             {
                 Trace.WriteLine($"[JacketLoader] {Path.GetFileName(key.File)} {key.Asset}: {ex.Message}");
             }
+            if (_disposed)
+            {
+                bitmap?.Dispose();
+                continue;
+            }
             Dispatcher.UIThread.Post(() => Finish(key, bitmap), DispatcherPriority.Background);
         }
         file?.Dispose();
@@ -126,11 +131,20 @@ public sealed class JacketLoader : IDisposable
     public static Bitmap ToBitmap(JacketPixels pixels)
     {
         var bitmap = new WriteableBitmap(new PixelSize(pixels.Width, pixels.Height), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Unpremul);
-        using var frame = bitmap.Lock();
-        int stride = pixels.Width * 4;
-        for (int y = 0; y < pixels.Height; y++)
-            Marshal.Copy(pixels.Bgra, y * stride, frame.Address + y * frame.RowBytes, stride);
-        return bitmap;
+        try
+        {
+            using var frame = bitmap.Lock();
+            int stride = pixels.Width * 4;
+            int copyBytes = Math.Min(stride, frame.RowBytes);
+            for (int y = 0; y < pixels.Height; y++)
+                Marshal.Copy(pixels.Bgra, y * stride, frame.Address + y * frame.RowBytes, copyBytes);
+            return bitmap;
+        }
+        catch
+        {
+            bitmap.Dispose();
+            throw;
+        }
     }
 
     /// <summary>게임이 업데이트되어 파일이 바뀌면 이름도 달라져 새로 읽는다.</summary>

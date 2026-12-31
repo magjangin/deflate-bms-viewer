@@ -16,7 +16,9 @@ namespace DeflateBmsViewer;
 
 public partial class MainWindow : Window
 {
-    private List<SongEntry> _allSongs = [];
+    private sealed record CachedSongItem(SongEntry Song, SongRow Row, string SearchKey);
+
+    private List<CachedSongItem> _allSongs = [];
     private List<SongEntry> _filteredSongs = [];
     private List<ChartSlot> _currentSlots = [];
     private SongEntry? _currentSong;
@@ -91,7 +93,14 @@ public partial class MainWindow : Window
         {
             var songs = await Task.Run(() => DeflateBundleService.ScanSongs(root));
             if (_closed || scanGeneration != _scanGeneration) return; // 그 사이 새 스캔이 시작되었거나 창이 닫힘
-            _allSongs = songs.ToList();
+            _allSongs = songs.Select(s => new CachedSongItem(
+                s,
+                new SongRow(
+                    s.ListTitle,
+                    s.Artist,
+                    (string.IsNullOrWhiteSpace(s.Level) ? $"채보 {s.Charts.Count}개" : $"Lv {s.Level}") + $"  ·  {s.Id}",
+                    s.Jacket),
+                BuildSearchKey(s.Id, s.Title, s.GameTitle, s.Artist))).ToList();
             ApplyFilter();
             StatusText.Text = $"{_allSongs.Count}곡 발견";
         }
@@ -119,29 +128,29 @@ public partial class MainWindow : Window
 
     private void ApplyFilter()
     {
-        string q = NormalizeNfc((SearchBox.Text ?? string.Empty).Trim());
-        _filteredSongs = string.IsNullOrEmpty(q)
+        string q = NormalizeSearchKey(SearchBox.Text);
+        var matched = string.IsNullOrEmpty(q)
             ? _allSongs
-            : _allSongs.Where(s =>
-                ContainsQuery(s.Id, q) ||
-                ContainsQuery(s.Title, q) ||
-                ContainsQuery(s.GameTitle, q) ||
-                ContainsQuery(s.Artist, q)).ToList();
-        SongList.ItemsSource = _filteredSongs.Select(s => new SongRow(
-            s.ListTitle,
-            s.Artist,
-            (string.IsNullOrWhiteSpace(s.Level) ? $"채보 {s.Charts.Count}개" : $"Lv {s.Level}") + $"  ·  {s.Id}",
-            s.Jacket)).ToList();
+            : _allSongs.Where(item => item.SearchKey.Contains(q, StringComparison.Ordinal)).ToList();
+        _filteredSongs = matched.Select(item => item.Song).ToList();
+        SongList.ItemsSource = matched.Select(item => item.Row).ToList();
     }
 
-    private static string NormalizeNfc(string value) =>
-        value.IsNormalized(NormalizationForm.FormC) ? value : value.Normalize(NormalizationForm.FormC);
+    private static string NormalizeSearchKey(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return string.Empty;
+        string trimmed = value.Trim();
+        string nfc = trimmed.IsNormalized(NormalizationForm.FormC) ? trimmed : trimmed.Normalize(NormalizationForm.FormC);
+        return nfc.ToLowerInvariant();
+    }
 
-    private static bool ContainsQuery(string? text, string normalizedQuery) =>
-        !string.IsNullOrEmpty(text) && NormalizeNfc(text).Contains(normalizedQuery, StringComparison.OrdinalIgnoreCase);
+    private static string BuildSearchKey(params string?[] fields) =>
+        string.Join('\n', fields.Where(f => !string.IsNullOrEmpty(f)).Select(f =>
+            (f!.IsNormalized(NormalizationForm.FormC) ? f : f.Normalize(NormalizationForm.FormC)).ToLowerInvariant()));
 
     private async void OnSongSelected(object? sender, SelectionChangedEventArgs e)
     {
+        if (_closed) return;
         int idx = SongList.SelectedIndex;
         if (idx < 0 || idx >= _filteredSongs.Count) return;
 
@@ -223,6 +232,7 @@ public partial class MainWindow : Window
 
     private async void OnChartSelected(object? sender, SelectionChangedEventArgs e)
     {
+        if (_closed) return;
         var song = _currentSong;
         int chartIdx = ChartCombo.SelectedIndex;
         if (song == null || chartIdx < 0 || chartIdx >= _currentSlots.Count) return;
@@ -232,6 +242,9 @@ public partial class MainWindow : Window
         _currentChart = null;
         _currentBms = string.Empty;
         _currentWarning = string.Empty;
+        ChartInfoText.Text = "차트를 불러오는 중...";
+        BmsPreviewBox.Text = string.Empty;
+        RawPreviewBox.Text = string.Empty;
         UpdateExportButtons();
         StatusText.Text = $"{song.Title} / {slot.Name} 읽는 중...";
 
